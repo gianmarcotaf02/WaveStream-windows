@@ -907,7 +907,7 @@ const CatalogShell: React.FC<CatalogShellProps> = ({
                     display: "grid",
                     gridTemplateColumns: "repeat(5, minmax(0, 1fr))",
                     gap: 18,
-                    paddingBottom: 24,
+                    padding: "10px 12px 28px",
                   }}
                 >
                   {items.map((item) => (

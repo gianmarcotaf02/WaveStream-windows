@@ -58,6 +58,7 @@ export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
   const [hasSearched, setHasSearched] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const resultsRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -286,6 +287,23 @@ export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
               onKeyDown={(e) => {
                 if (e.key === "Enter" && query.trim()) {
                   recordHistory(query);
+                  return;
+                }
+                if (e.key === "ArrowDown" && query.trim()) {
+                  const firstResult = resultsRef.current?.querySelector<HTMLElement>(
+                    'button:not([disabled]), [role="button"]'
+                  );
+                  if (firstResult) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    document.body.classList.add("keyboard-nav");
+                    firstResult.focus();
+                    firstResult.scrollIntoView({
+                      block: "nearest",
+                      inline: "nearest",
+                      behavior: "auto",
+                    });
+                  }
                 }
               }}
               placeholder="Cerca film, serie TV, canali live o categorie..."
@@ -371,7 +389,7 @@ export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
         )}
 
         {/* Main Content */}
-        <div style={{ flex: 1, overflowY: "auto", paddingRight: 8 }}>
+        <div style={{ flex: 1, overflowY: "auto", padding: "10px 12px 28px" }}>
           {!query.trim() ? (
             /* Search History */
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -512,7 +530,10 @@ export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
               Nessun risultato trovato per "{query}".
             </div>
           ) : (
-            <div style={{ display: "flex", flexDirection: "column", gap: 28, paddingBottom: 28 }}>
+            <div
+              ref={resultsRef}
+              style={{ display: "flex", flexDirection: "column", gap: 28, paddingBottom: 28 }}
+            >
               {/* Categories */}
               {showCategories && matchingCategories.length > 0 && (
                 <section>

@@ -613,14 +613,26 @@ impl Database {
         include_hidden: bool,
     ) -> Result<Vec<Category>> {
         self.with_conn(|conn| {
-            let sql = if include_hidden {
-                "SELECT id, playlistId, name, type, externalId, displayOrder, isHidden, isExpanded, iconUrl, itemCount
-                 FROM categories WHERE playlistId = ?1 AND type = ?2 ORDER BY displayOrder ASC, name ASC"
-            } else {
-                "SELECT id, playlistId, name, type, externalId, displayOrder, isHidden, isExpanded, iconUrl, itemCount
-                 FROM categories WHERE playlistId = ?1 AND type = ?2 AND isHidden = 0 ORDER BY displayOrder ASC, name ASC"
+            let content_table = match category_type {
+                CategoryType::Movie => "movies",
+                CategoryType::Series => "series",
+                CategoryType::LiveTv => "channels",
             };
-            let mut stmt = conn.prepare(sql)?;
+            let hidden_clause = if include_hidden { "" } else { "AND c.isHidden = 0 " };
+            let sql = format!(
+                "SELECT c.id, c.playlistId, c.name, c.type, c.externalId, c.displayOrder, c.isHidden, c.isExpanded, c.iconUrl,
+                        COALESCE(counts.cnt, c.itemCount) AS itemCount
+                 FROM categories c
+                 LEFT JOIN (
+                     SELECT category, COUNT(*) AS cnt
+                     FROM {content_table}
+                     WHERE playlistId = ?1 AND isHidden = 0
+                     GROUP BY category
+                 ) counts ON counts.category = c.name
+                 WHERE c.playlistId = ?1 AND c.type = ?2 {hidden_clause}
+                 ORDER BY c.displayOrder ASC, c.name ASC"
+            );
+            let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(
                 params![playlist_id, category_type.as_str()],
                 row_to_category,

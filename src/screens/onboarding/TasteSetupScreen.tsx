@@ -145,8 +145,11 @@ export const TasteSetupScreen: React.FC<TasteSetupScreenProps> = ({ nav }) => {
     });
   };
 
+  const canContinue = selectedGenres.length >= 2;
+
   const handleFinish = async (skip = false) => {
     if (saving) return;
+    if (!skip && !canContinue) return;
     setSaving(true);
     try {
       if (!skip) {
@@ -276,7 +279,7 @@ export const TasteSetupScreen: React.FC<TasteSetupScreenProps> = ({ nav }) => {
                       color: "var(--text-secondary)",
                     }}
                   >
-                    Seleziona i tuoi generi preferiti e segna qualche titolo gia visto o da vedere.
+                    Seleziona almeno 2 generi che preferisci e segna qualche titolo gia visto o da vedere.
                   </p>
                 </div>
               </div>
@@ -286,13 +289,34 @@ export const TasteSetupScreen: React.FC<TasteSetupScreenProps> = ({ nav }) => {
                 <div
                   style={{
                     marginBottom: 10,
-                    fontFamily: "var(--font-display)",
-                    fontSize: 14,
-                    fontWeight: 600,
-                    color: "var(--text-primary)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 12,
                   }}
                 >
-                  Generi preferiti ({selectedGenres.length})
+                  <span
+                    style={{
+                      fontFamily: "var(--font-display)",
+                      fontSize: 14,
+                      fontWeight: 600,
+                      color: "var(--text-primary)",
+                    }}
+                  >
+                    Generi preferiti ({selectedGenres.length})
+                  </span>
+                  {!canContinue && (
+                    <span
+                      style={{
+                        fontFamily: "var(--font-body)",
+                        fontSize: 12,
+                        fontWeight: 600,
+                        color: "var(--error)",
+                      }}
+                    >
+                      Seleziona ancora {2 - selectedGenres.length} genere/i per continuare
+                    </span>
+                  )}
                 </div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
                   {GENRES.map((genre) => {
@@ -527,7 +551,7 @@ export const TasteSetupScreen: React.FC<TasteSetupScreenProps> = ({ nav }) => {
                 <button
                   type="button"
                   onClick={() => handleFinish(false)}
-                  disabled={saving}
+                  disabled={saving || !canContinue}
                   style={{
                     padding: "10px 26px",
                     borderRadius: 9999,
@@ -537,7 +561,8 @@ export const TasteSetupScreen: React.FC<TasteSetupScreenProps> = ({ nav }) => {
                     fontFamily: "var(--font-body)",
                     fontSize: 14,
                     fontWeight: 700,
-                    cursor: saving ? "wait" : "pointer",
+                    opacity: !canContinue ? 0.45 : 1,
+                    cursor: saving ? "wait" : !canContinue ? "not-allowed" : "pointer",
                   }}
                 >
                   {saving ? "Salvataggio..." : "Completa configurazione"}

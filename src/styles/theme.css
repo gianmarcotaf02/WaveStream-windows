@@ -321,15 +321,13 @@ h1, h2, h3, h4, h5, h6,
 .tv-focus:hover,
 .tv-focus:focus-visible,
 body.keyboard-nav .tv-focus:focus {
-  transform: scale(1.08);
+  transform: scale(1.025);
   z-index: 4;
-  outline: 2.5px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
+  border-color: var(--accent-light);
   box-shadow:
-    0 0 0 2px var(--accent),
-    0 0 0 5px rgba(var(--accent-rgb), 0.24),
-    0 0 0 9px rgba(var(--accent-rgb), 0.14),
-    0 0 0 14px rgba(var(--accent-rgb), 0.08);
+    0 0 0 2.5px var(--accent),
+    0 8px 22px rgba(var(--accent-rgb), 0.30);
 }
 
 .tv-focus:active {
@@ -348,14 +346,12 @@ body.keyboard-nav .tv-focus:focus {
 .tv-focus-pill:hover,
 .tv-focus-pill:focus-visible,
 body.keyboard-nav .tv-focus-pill:focus {
-  transform: scale(1.04);
+  transform: scale(1.02);
   z-index: 4;
-  outline: 2.5px solid var(--accent);
-  outline-offset: 2px;
+  outline: none;
   box-shadow:
-    0 0 0 2px var(--accent),
-    0 0 0 5px rgba(var(--accent-rgb), 0.22),
-    0 0 16px rgba(var(--accent-rgb), 0.30);
+    0 0 0 2.5px var(--accent),
+    0 4px 16px rgba(var(--accent-rgb), 0.28);
 }
 
 .tv-focus-pill:active {
@@ -363,12 +359,12 @@ body.keyboard-nav .tv-focus-pill:focus {
 }
 
 /* Global keyboard/gamepad board focus ring for all interactive controls */
-body.keyboard-nav button:focus,
-body.keyboard-nav [role="button"]:focus,
-body.keyboard-nav a:focus,
+body.keyboard-nav button:not(.tv-focus):not(.tv-focus-pill):focus,
+body.keyboard-nav [role="button"]:not(.tv-focus):not(.tv-focus-pill):focus,
+body.keyboard-nav a:not(.tv-focus):not(.tv-focus-pill):focus,
 body.keyboard-nav select:focus,
-body.keyboard-nav [tabindex]:not([tabindex="-1"]):focus,
-:focus-visible {
+body.keyboard-nav [tabindex]:not([tabindex="-1"]):not(.tv-focus):not(.tv-focus-pill):focus,
+:focus-visible:not(.tv-focus):not(.tv-focus-pill) {
   outline: 2.5px solid var(--accent);
   outline-offset: 2px;
   box-shadow:

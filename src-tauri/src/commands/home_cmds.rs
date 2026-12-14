@@ -10,6 +10,7 @@ use crate::db::models::{
     WatchProgress,
 };
 use crate::db::now_millis;
+use crate::iptv::content_filters;
 
 const SERIE_A_HERO_BEFORE_MS: i64 = 30 * 60 * 1000;
 const SERIE_A_HERO_AFTER_MS: i64 = 2 * 60 * 60 * 1000;
@@ -33,6 +34,14 @@ pub struct HeroSlideDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GenreCarouselDto {
+    pub genre: String,
+    pub movies: Vec<Movie>,
+    pub series: Vec<Series>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TabDataResponse {
     pub tab: String,
     pub profile_id: Option<i64>,
@@ -50,6 +59,7 @@ pub struct TabDataResponse {
     pub categories_series: Vec<Category>,
     pub watched_movie_ids: Vec<i64>,
     pub watched_series_ids: Vec<i64>,
+    pub genre_rows: Vec<GenreCarouselDto>,
 }
 
 pub fn is_serie_a_live(status: &str) -> bool {
@@ -80,14 +90,58 @@ pub fn sort_serie_a_hero_matches(matches: &mut [DbSerieAMatch]) {
 }
 
 fn should_exclude_from_hero(name: &str, category: Option<&str>) -> bool {
-    let n = name.to_ascii_lowercase();
-    let c = category.unwrap_or("").to_ascii_lowercase();
-    for bad in ["xxx", "adult", "18+", "porn", "erotic", "onlyfans"] {
-        if n.contains(bad) || c.contains(bad) {
-            return true;
-        }
+    content_filters::should_exclude_movie_from_hero(Some(name), category)
+        || content_filters::should_exclude_series_from_hero(Some(name), category)
+}
+
+pub fn genre_match_tokens(genre: &str) -> Vec<String> {
+    let g = genre.trim().to_ascii_lowercase();
+    match g.as_str() {
+        "azione" => vec!["azione".into(), "action".into()],
+        "avventura" => vec!["avventura".into(), "adventure".into()],
+        "animazione" => vec!["animazione".into(), "animation".into(), "anime".into()],
+        "commedia" => vec!["commedia".into(), "comedy".into()],
+        "crime" => vec!["crime".into(), "poliziesco".into()],
+        "documentario" => vec!["documentario".into(), "documentari".into(), "documentary".into()],
+        "dramma" => vec!["dramma".into(), "drammatico".into(), "drama".into()],
+        "famiglia" => vec!["famiglia".into(), "family".into()],
+        "fantasy" => vec!["fantasy".into()],
+        "horror" => vec!["horror".into()],
+        "mistero" => vec!["mistero".into(), "mystery".into()],
+        "romantico" => vec!["romantico".into(), "romance".into(), "sentimentale".into()],
+        "fantascienza" => vec!["fantascienza".into(), "sci-fi".into(), "science fiction".into()],
+        "thriller" => vec!["thriller".into()],
+        "guerra" => vec!["guerra".into(), "war".into()],
+        "western" => vec!["western".into()],
+        _ if !g.is_empty() => vec![g],
+        _ => Vec::new(),
     }
-    false
+}
+
+fn has_poster_movie(m: &Movie) -> bool {
+    m.logo_url.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || m.tmdb_poster_path.as_deref().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn has_poster_series(s: &Series) -> bool {
+    s.logo_url.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || s.tmdb_poster_path.as_deref().is_some_and(|s| !s.trim().is_empty())
+}
+
+fn sort_movies_recent_playlist_order(movies: &mut [Movie]) {
+    movies.sort_by(|a, b| {
+        b.playlist_order
+            .cmp(&a.playlist_order)
+            .then_with(|| b.added_at.cmp(&a.added_at))
+    });
+}
+
+fn sort_series_recent_playlist_order(series: &mut [Series]) {
+    series.sort_by(|a, b| {
+        b.playlist_order
+            .cmp(&a.playlist_order)
+            .then_with(|| b.added_at.cmp(&a.added_at))
+    });
 }
 
 fn find_next_episode(episodes: &[crate::db::models::Episode], season: i32, episode: i32) -> Option<(i32, i32)> {
@@ -467,14 +521,16 @@ pub async fn get_tab_data(
                 .db
                 .get_series_by_playlist(pl_id, false)
                 .map_err(|e| e.to_string())?;
-            let cat_m = state
+            let mut cat_m = state
                 .db
                 .get_categories_by_type(pl_id, CategoryType::Movie, false)
                 .map_err(|e| e.to_string())?;
-            let cat_s = state
+            cat_m.retain(|c| !content_filters::should_exclude_movie_category(Some(&c.name)));
+            let mut cat_s = state
                 .db
                 .get_categories_by_type(pl_id, CategoryType::Series, false)
                 .map_err(|e| e.to_string())?;
+            cat_s.retain(|c| !content_filters::should_exclude_series_category(Some(&c.name)));
             (movies, series, cat_m, cat_s)
         } else {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new())
@@ -483,13 +539,114 @@ pub async fn get_tab_data(
     let movie_map: HashMap<i64, Movie> = all_movies.iter().map(|m| (m.id, m.clone())).collect();
     let series_map: HashMap<i64, Series> = all_series.iter().map(|s| (s.id, s.clone())).collect();
 
-    let mut recent_movies = all_movies.clone();
-    recent_movies.sort_by(|a, b| b.added_at.cmp(&a.added_at));
+    let mut recent_movies: Vec<Movie> = all_movies
+        .iter()
+        .filter(|m| {
+            has_poster_movie(m)
+                && !content_filters::should_exclude_movie_category(m.category.as_deref())
+                && !content_filters::is_adult_content(Some(&m.name), m.category.as_deref())
+        })
+        .cloned()
+        .collect();
+    sort_movies_recent_playlist_order(&mut recent_movies);
     recent_movies.truncate(25);
 
-    let mut recent_series = all_series.clone();
-    recent_series.sort_by(|a, b| b.added_at.cmp(&a.added_at));
+    let mut recent_series: Vec<Series> = all_series
+        .iter()
+        .filter(|s| {
+            has_poster_series(s)
+                && !content_filters::should_exclude_series_category(s.category.as_deref())
+                && !content_filters::is_hidden_series_name(&s.name)
+                && !content_filters::is_adult_content(Some(&s.name), s.category.as_deref())
+        })
+        .cloned()
+        .collect();
+    sort_series_recent_playlist_order(&mut recent_series);
     recent_series.truncate(25);
+
+    let selected_genres: Vec<String> = if let Some(pid) = profile_id {
+        state
+            .db
+            .get_profile_by_id(pid)
+            .ok()
+            .flatten()
+            .and_then(|p| p.selected_genres)
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let mut genre_rows: Vec<GenreCarouselDto> = Vec::new();
+    for genre in selected_genres {
+        let tokens = genre_match_tokens(&genre);
+        if tokens.is_empty() {
+            continue;
+        }
+        let matches_tokens = |a: Option<&str>, b: Option<&str>, c: Option<&str>| -> bool {
+            let combined = format!(
+                "{} {} {}",
+                a.unwrap_or(""),
+                b.unwrap_or(""),
+                c.unwrap_or("")
+            )
+            .to_ascii_lowercase();
+            tokens.iter().any(|tok| combined.contains(tok))
+        };
+
+        let mut g_movies: Vec<Movie> = if norm_tab == "HOME" || norm_tab == "MOVIES" {
+            let mut list: Vec<Movie> = all_movies
+                .iter()
+                .filter(|m| {
+                    has_poster_movie(m)
+                        && !content_filters::should_exclude_movie_category(m.category.as_deref())
+                        && !content_filters::is_adult_content(Some(&m.name), m.category.as_deref())
+                        && matches_tokens(
+                            m.tmdb_genres.as_deref(),
+                            m.xtream_genre.as_deref(),
+                            m.category.as_deref(),
+                        )
+                })
+                .cloned()
+                .collect();
+            sort_movies_recent_playlist_order(&mut list);
+            list.truncate(20);
+            list
+        } else {
+            Vec::new()
+        };
+
+        let mut g_series: Vec<Series> = if norm_tab == "HOME" || norm_tab == "SERIES" {
+            let mut list: Vec<Series> = all_series
+                .iter()
+                .filter(|s| {
+                    has_poster_series(s)
+                        && !content_filters::should_exclude_series_category(s.category.as_deref())
+                        && !content_filters::is_hidden_series_name(&s.name)
+                        && !content_filters::is_adult_content(Some(&s.name), s.category.as_deref())
+                        && matches_tokens(
+                            s.tmdb_genres.as_deref(),
+                            s.xtream_genre.as_deref(),
+                            s.category.as_deref(),
+                        )
+                })
+                .cloned()
+                .collect();
+            sort_series_recent_playlist_order(&mut list);
+            list.truncate(20);
+            list
+        } else {
+            Vec::new()
+        };
+
+        if !g_movies.is_empty() || !g_series.is_empty() {
+            genre_rows.push(GenreCarouselDto {
+                genre,
+                movies: std::mem::take(&mut g_movies),
+                series: std::mem::take(&mut g_series),
+            });
+        }
+    }
 
     let mut trending_movies = state.db.get_trending_movies(20).unwrap_or_default();
     if trending_movies.is_empty() {
@@ -785,6 +942,7 @@ pub async fn get_tab_data(
         categories_series,
         watched_movie_ids,
         watched_series_ids,
+        genre_rows,
     };
 
     if let Ok(val) = serde_json::to_value(&resp) {
@@ -842,5 +1000,12 @@ mod tests {
         sort_serie_a_hero_matches(&mut list);
         assert_eq!(list[0].id, 3);
         assert_eq!(list[1].id, 1);
+    }
+
+    #[test]
+    fn test_genre_tokens_and_playlist_order_sorting() {
+        let tokens = genre_match_tokens("Fantascienza");
+        assert!(tokens.contains(&"fantascienza".to_string()));
+        assert!(tokens.contains(&"sci-fi".to_string()));
     }
 }

@@ -502,6 +502,12 @@ export interface HeroSlideDto {
   isCwDerived: boolean;
 }
 
+export interface GenreCarousel {
+  genre: string;
+  movies: Movie[];
+  series: Series[];
+}
+
 export interface TabDataResponse {
   tab: string;
   profileId: number | null;
@@ -519,6 +525,7 @@ export interface TabDataResponse {
   categoriesSeries: Category[];
   watchedMovieIds: number[];
   watchedSeriesIds: number[];
+  genreRows: GenreCarousel[];
 }
 
 export interface SearchResults {

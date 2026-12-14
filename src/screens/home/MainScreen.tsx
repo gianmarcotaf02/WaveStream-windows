@@ -647,6 +647,31 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                   />
                 )}
 
+                {(homeData?.genreRows ?? []).map((gRow) => {
+                  const mixed: CarouselItemData[] = [];
+                  const maxLen = Math.max(gRow.movies.length, gRow.series.length);
+                  for (let i = 0; i < maxLen && mixed.length < 20; i++) {
+                    if (i < gRow.movies.length) {
+                      mixed.push(movieToCard(gRow.movies[i], favoriteKeys, watchedKeys));
+                    }
+                    if (mixed.length < 20 && i < gRow.series.length) {
+                      mixed.push(seriesToCard(gRow.series[i], favoriteKeys, watchedKeys));
+                    }
+                  }
+                  if (mixed.length === 0) return null;
+                  return (
+                    <TvCarouselRow
+                      key={`home-genre-${gRow.genre}`}
+                      row={{
+                        id: `home-genre-${gRow.genre}`,
+                        title: gRow.genre,
+                        items: mixed,
+                      }}
+                      onItemClick={handleCarouselItemClick}
+                    />
+                  );
+                })}
+
                 {(homeData?.favoriteChannels?.length ?? 0) > 0 && (
                   <TvCarouselRow
                     row={{
@@ -734,6 +759,22 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                   />
                 )}
 
+                {(homeData?.genreRows ?? [])
+                  .filter((g) => g.movies.length > 0)
+                  .map((g) => (
+                    <TvCarouselRow
+                      key={`movies-genre-${g.genre}`}
+                      row={{
+                        id: `movies-genre-${g.genre}`,
+                        title: g.genre,
+                        items: g.movies.map((m) =>
+                          movieToCard(m, favoriteKeys, watchedKeys)
+                        ),
+                      }}
+                      onItemClick={handleCarouselItemClick}
+                    />
+                  ))}
+
                 {(homeData?.categoriesMovies?.length ?? 0) > 0 && (
                   <TvCarouselRow
                     row={{
@@ -785,6 +826,22 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                     onSeeAllClick={() => nav.navigate({ name: "series" })}
                   />
                 )}
+
+                {(homeData?.genreRows ?? [])
+                  .filter((g) => g.series.length > 0)
+                  .map((g) => (
+                    <TvCarouselRow
+                      key={`series-genre-${g.genre}`}
+                      row={{
+                        id: `series-genre-${g.genre}`,
+                        title: g.genre,
+                        items: g.series.map((s) =>
+                          seriesToCard(s, favoriteKeys, watchedKeys)
+                        ),
+                      }}
+                      onItemClick={handleCarouselItemClick}
+                    />
+                  ))}
 
                 {(homeData?.categoriesSeries?.length ?? 0) > 0 && (
                   <TvCarouselRow

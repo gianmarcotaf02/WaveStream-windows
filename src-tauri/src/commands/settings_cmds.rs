@@ -90,6 +90,7 @@ pub fn update_profile(state: State<'_, AppState>, profile: Profile) -> Result<Pr
             .set_default_profile(profile.id)
             .map_err(|e| e.to_string())?;
     }
+    state.content_cache.invalidate_all();
     state
         .db
         .get_profile_by_id(profile.id)

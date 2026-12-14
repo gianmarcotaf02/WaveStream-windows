@@ -1,3 +1,4 @@
+pub mod content_filters;
 pub mod m3u;
 pub mod name_parser;
 pub mod playlist_repo;

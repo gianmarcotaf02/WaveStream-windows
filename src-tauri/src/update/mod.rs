@@ -266,10 +266,27 @@ impl WindowsUpdateManager {
                 "File installer non trovato".to_string(),
             ));
         }
+        let args = build_installer_args(has_desktop_shortcut());
         std::process::Command::new(installer_path)
-            .args(["/P", "/UPDATE", "/R"])
+            .args(args)
             .spawn()?;
         Ok(())
+    }
+}
+
+fn has_desktop_shortcut() -> bool {
+    let user_desktop = std::env::var_os("USERPROFILE")
+        .map(|p| PathBuf::from(p).join("Desktop").join("WaveStream.lnk"));
+    let public_desktop = std::env::var_os("PUBLIC")
+        .map(|p| PathBuf::from(p).join("Desktop").join("WaveStream.lnk"));
+    user_desktop.is_some_and(|p| p.exists()) || public_desktop.is_some_and(|p| p.exists())
+}
+
+fn build_installer_args(keep_desktop_shortcut: bool) -> Vec<&'static str> {
+    if keep_desktop_shortcut {
+        vec!["/P", "/UPDATE", "/R"]
+    } else {
+        vec!["/P", "/UPDATE", "/R", "/NS"]
     }
 }
 
@@ -302,5 +319,14 @@ mod tests {
         assert!(mgr.installed_version_code() >= 1);
         assert!(is_newer_semver("1.0.1", "1.0.0"));
         assert!(!is_newer_semver("1.0.0", "1.0.0"));
+    }
+
+    #[test]
+    fn test_installer_args_preserve_desktop_shortcut_choice() {
+        let with_shortcut = build_installer_args(true);
+        assert_eq!(with_shortcut, vec!["/P", "/UPDATE", "/R"]);
+
+        let without_shortcut = build_installer_args(false);
+        assert_eq!(without_shortcut, vec!["/P", "/UPDATE", "/R", "/NS"]);
     }
 }
