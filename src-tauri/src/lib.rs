@@ -37,6 +37,26 @@ pub fn run() {
             app.manage(state);
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::Moved(_)
+                    | tauri::WindowEvent::Resized(_)
+                    | tauri::WindowEvent::ScaleFactorChanged { .. }
+                    | tauri::WindowEvent::Focused(true) => {
+                        if let Ok(hwnd) = window.hwnd() {
+                            player::hwnd::sync_to_parent(hwnd.0 as isize);
+                        }
+                    }
+                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed => {
+                        if let Ok(hwnd) = window.hwnd() {
+                            player::hwnd::hide_all_for_parent(hwnd.0 as isize);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             // Profiles & Prefs
             commands::settings_cmds::get_profiles,

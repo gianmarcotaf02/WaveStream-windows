@@ -47,22 +47,30 @@ async fn create_hwnd_on_main(
     app: &AppHandle,
     parent_hwnd: isize,
     rect: VideoRect,
+    layout: Option<VideoLayoutMode>,
 ) -> Result<ChildVideoHwnd, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.run_on_main_thread(move || {
-        let res = ChildVideoHwnd::create(parent_hwnd, rect).map_err(|e| e.to_string());
+        let res = ChildVideoHwnd::create(parent_hwnd, rect, layout).map_err(|e| e.to_string());
         let _ = tx.send(res);
     })
     .map_err(|e| e.to_string())?;
     rx.await.map_err(|e| e.to_string())?
 }
 
-fn set_bounds_on_main(app: &AppHandle, raw_hwnd: isize, rect: VideoRect, visible: Option<bool>) {
+fn set_bounds_on_main(
+    app: &AppHandle,
+    raw_hwnd: isize,
+    parent_hwnd: isize,
+    rect: VideoRect,
+    layout: Option<VideoLayoutMode>,
+    visible: Option<bool>,
+) {
     let _ = app.run_on_main_thread(move || {
         if let Some(vis) = visible {
             ChildVideoHwnd::set_visible_raw(raw_hwnd, vis);
         }
-        ChildVideoHwnd::set_bounds_raw(raw_hwnd, rect);
+        ChildVideoHwnd::set_bounds_raw(raw_hwnd, parent_hwnd, rect, layout);
     });
 }
 
@@ -171,9 +179,8 @@ pub async fn player_open(
     episode_number: Option<i32>,
 ) -> Result<PlayerSnapshot, String> {
     let (parent_hwnd, w, h, _) = main_window_hwnd(&app)?;
-    let rect = layout
-        .unwrap_or(VideoLayoutMode::Fullscreen)
-        .compute_rect(w, h);
+    let effective_layout = layout.unwrap_or(VideoLayoutMode::Fullscreen);
+    let rect = effective_layout.compute_rect(w, h);
     let vol = state.prefs.snapshot().player_volume_level as i64;
 
     // Reuse warm engine & HWND when already active for instant zapping
@@ -183,7 +190,14 @@ pub async fn player_open(
     };
 
     if let Some(mut slot) = existing_slot {
-        set_bounds_on_main(&app, slot.hwnd.as_isize(), rect, Some(true));
+        set_bounds_on_main(
+            &app,
+            slot.hwnd.as_isize(),
+            parent_hwnd,
+            rect,
+            Some(effective_layout),
+            Some(true),
+        );
         let url_for_load = url.clone();
         let reuse_res = tokio::task::spawn_blocking(move || -> Result<(PlayerSlot, PlayerSnapshot), (PlayerSlot, String)> {
             slot.engine.reconfigure_mode(is_live);
@@ -222,7 +236,7 @@ pub async fn player_open(
         }
     }
 
-    let hwnd = create_hwnd_on_main(&app, parent_hwnd, rect).await?;
+    let hwnd = create_hwnd_on_main(&app, parent_hwnd, rect, Some(effective_layout)).await?;
     let wid = hwnd.as_isize();
     let url_for_init = url.clone();
 
@@ -280,7 +294,8 @@ pub async fn player_set_bounds(
         slot.hwnd.as_isize()
     };
 
-    let (_, win_w, win_h, scale) = main_window_hwnd(&app).unwrap_or((0, bounds.width, bounds.height, 1.0));
+    let (parent_hwnd, win_w, win_h, scale) =
+        main_window_hwnd(&app).unwrap_or((0, bounds.width, bounds.height, 1.0));
     let rect = if let Some(mode) = bounds.layout {
         mode.compute_rect(win_w.max(1), win_h.max(1))
     } else {
@@ -291,7 +306,7 @@ pub async fn player_set_bounds(
             height: ((bounds.height as f64) * scale).round().max(1.0) as i32,
         }
     };
-    set_bounds_on_main(&app, raw_hwnd, rect, bounds.visible);
+    set_bounds_on_main(&app, raw_hwnd, parent_hwnd, rect, bounds.layout, bounds.visible);
     Ok(())
 }
 
@@ -437,7 +452,7 @@ pub async fn multiscreen_open(
             total_slots: count,
         };
         let rect = mode.compute_rect(w, h);
-        let hwnd = create_hwnd_on_main(&app, parent_hwnd, rect).await?;
+        let hwnd = create_hwnd_on_main(&app, parent_hwnd, rect, Some(mode)).await?;
         let wid = hwnd.as_isize();
         let is_live = input.is_live.unwrap_or(true);
         let target_vol = if idx == audio_slot { vol } else { 0 };
@@ -486,7 +501,7 @@ pub async fn multiscreen_set_bounds(
     width: Option<i32>,
     height: Option<i32>,
 ) -> Result<(), String> {
-    let (_, win_w, win_h, _) = main_window_hwnd(&app).unwrap_or((0, 1280, 720, 1.0));
+    let (parent_hwnd, win_w, win_h, _) = main_window_hwnd(&app).unwrap_or((0, 1280, 720, 1.0));
     let w = width.unwrap_or(win_w);
     let h = height.unwrap_or(win_h);
 
@@ -500,12 +515,12 @@ pub async fn multiscreen_set_bounds(
     };
     let total = (targets.len() as u8).max(1);
     for (idx, raw_hwnd) in targets {
-        let rect = VideoLayoutMode::Multiscreen {
+        let mode = VideoLayoutMode::Multiscreen {
             slot: idx as u8,
             total_slots: total,
-        }
-        .compute_rect(w, h);
-        set_bounds_on_main(&app, raw_hwnd, rect, None);
+        };
+        let rect = mode.compute_rect(w, h);
+        set_bounds_on_main(&app, raw_hwnd, parent_hwnd, rect, Some(mode), None);
     }
     Ok(())
 }

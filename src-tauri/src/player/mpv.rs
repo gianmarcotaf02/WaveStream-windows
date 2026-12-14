@@ -272,12 +272,17 @@ impl MpvEngine {
         engine.set_option_best_effort("video-sync", "audio");
         engine.set_option_best_effort("framedrop", "vo");
         engine.set_option_best_effort("vd-lavc-threads", "0");
+        engine.set_option_best_effort("deinterlace", "auto");
+        engine.set_option_best_effort("ao", "wasapi");
+        engine.set_option_best_effort("audio-channels", "auto-safe");
+        engine.set_option_best_effort("alang", "ita,it,eng,en");
         engine.set_option_best_effort("audio-pitch-correction", "yes");
 
         // Network & IPTV reconnect resilience
         engine.set_option_best_effort("user-agent", "WaveStream/1.0");
         engine.set_option_best_effort("tls-verify", "no");
         engine.set_option_best_effort("network-timeout", "10");
+        engine.set_option_best_effort("demuxer-lavf-o", "fflags=+discardcorrupt");
         engine.set_option_best_effort(
             "stream-lavf-o",
             "reconnect=1,reconnect_streamed=1,reconnect_delay_max=2,reconnect_on_network_error=1",
