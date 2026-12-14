@@ -266,7 +266,9 @@ impl WindowsUpdateManager {
                 "File installer non trovato".to_string(),
             ));
         }
-        std::process::Command::new(installer_path).spawn()?;
+        std::process::Command::new(installer_path)
+            .args(["/P", "/UPDATE", "/R"])
+            .spawn()?;
         Ok(())
     }
 }

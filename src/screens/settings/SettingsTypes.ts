@@ -102,7 +102,7 @@ export const AVATAR_LABELS: string[] = [
   "Prisma",
 ];
 
-export const APP_VERSION = "1.0.2";
+export const APP_VERSION = "1.0.3";
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";

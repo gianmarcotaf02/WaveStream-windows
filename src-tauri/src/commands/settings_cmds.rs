@@ -317,5 +317,7 @@ pub async fn download_and_install_update(
         })
         .await
         .map_err(|e| e.to_string())?;
-    WindowsUpdateManager::launch_installer(&path).map_err(|e| e.to_string())
+    WindowsUpdateManager::launch_installer(&path).map_err(|e| e.to_string())?;
+    app.exit(0);
+    Ok(())
 }
