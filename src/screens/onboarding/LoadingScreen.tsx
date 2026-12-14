@@ -29,6 +29,11 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ nav }) => {
   const [error, setError] = useState<string | null>(null);
   const [curiosities, setCuriosities] = useState<CuriosityItem[]>([]);
   const [curiosityIndex, setCuriosityIndex] = useState(0);
+  const [prevCuriosity, setPrevCuriosity] = useState<CuriosityItem | null>(
+    null
+  );
+  const triviaTimerRef = useRef<number | null>(null);
+  const prevIndexRef = useRef<number | null>(null);
   const completedRef = useRef(false);
 
   // Load curiosities.json
@@ -52,6 +57,32 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ nav }) => {
     }, 7000);
     return () => window.clearInterval(timer);
   }, [curiosities.length]);
+
+  useEffect(() => {
+    if (curiosities.length === 0) return;
+    if (prevIndexRef.current !== null && prevIndexRef.current !== curiosityIndex) {
+      const outgoing = curiosities[prevIndexRef.current] ?? null;
+      if (outgoing) {
+        if (triviaTimerRef.current !== null) {
+          window.clearTimeout(triviaTimerRef.current);
+        }
+        setPrevCuriosity(outgoing);
+        triviaTimerRef.current = window.setTimeout(() => {
+          setPrevCuriosity(null);
+          triviaTimerRef.current = null;
+        }, 600);
+      }
+    }
+    prevIndexRef.current = curiosityIndex;
+  }, [curiosityIndex, curiosities]);
+
+  useEffect(() => {
+    return () => {
+      if (triviaTimerRef.current !== null) {
+        window.clearTimeout(triviaTimerRef.current);
+      }
+    };
+  }, []);
 
   const runSync = async () => {
     if (completedRef.current) return;
@@ -107,6 +138,49 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ nav }) => {
 
   const currentCuriosity =
     curiosities.length > 0 ? curiosities[curiosityIndex] : null;
+
+  const renderCuriosityCard = (item: CuriosityItem) => (
+    <GlassSurface
+      style={{
+        width: "100%",
+        padding: "18px 24px",
+        borderRadius: 18,
+        background: "rgba(12, 26, 40, 0.60)",
+        border: "1px solid var(--surface-border)",
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          marginBottom: 8,
+          color: "var(--accent-light)",
+          fontFamily: "var(--font-body)",
+          fontSize: 12,
+          fontWeight: 700,
+          textTransform: "uppercase",
+          letterSpacing: "0.05em",
+        }}
+      >
+        <Sparkles size={14} />
+        <span>
+          Lo sapevi? • {item.categoria} • {item.titolo}
+        </span>
+      </div>
+      <p
+        style={{
+          margin: 0,
+          fontFamily: "var(--font-body)",
+          fontSize: 13.5,
+          lineHeight: 1.55,
+          color: "var(--text-secondary)",
+        }}
+      >
+        {item.curiosita}
+      </p>
+    </GlassSurface>
+  );
 
   return (
     <div
@@ -283,48 +357,33 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ nav }) => {
 
         {/* Curiosity Card */}
         {currentCuriosity && (
-          <GlassSurface
+          <div
             style={{
+              position: "relative",
               width: "100%",
               maxWidth: 620,
-              padding: "18px 24px",
-              borderRadius: 18,
-              background: "rgba(12, 26, 40, 0.60)",
-              border: "1px solid var(--surface-border)",
             }}
           >
+            {prevCuriosity && (
+              <div
+                key={`exit-${prevCuriosity.id}`}
+                className="trivia-card-exit"
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  pointerEvents: "none",
+                }}
+              >
+                {renderCuriosityCard(prevCuriosity)}
+              </div>
+            )}
             <div
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 8,
-                marginBottom: 8,
-                color: "var(--accent-light)",
-                fontFamily: "var(--font-body)",
-                fontSize: 12,
-                fontWeight: 700,
-                textTransform: "uppercase",
-                letterSpacing: "0.05em",
-              }}
+              key={`enter-${currentCuriosity.id}-${curiosityIndex}`}
+              className="trivia-card-enter"
             >
-              <Sparkles size={14} />
-              <span>
-                Lo sapevi? • {currentCuriosity.categoria} •{" "}
-                {currentCuriosity.titolo}
-              </span>
+              {renderCuriosityCard(currentCuriosity)}
             </div>
-            <p
-              style={{
-                margin: 0,
-                fontFamily: "var(--font-body)",
-                fontSize: 13.5,
-                lineHeight: 1.55,
-                color: "var(--text-secondary)",
-              }}
-            >
-              {currentCuriosity.curiosita}
-            </p>
-          </GlassSurface>
+          </div>
         )}
       </main>
     </div>

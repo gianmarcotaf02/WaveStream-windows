@@ -95,6 +95,7 @@ export const WindowTitleBar: React.FC<WindowTitleBarProps> = ({
   return (
     <header
       data-tauri-drag-region
+      data-no-spatial-nav="true"
       className={className}
       style={{
         position: "relative",

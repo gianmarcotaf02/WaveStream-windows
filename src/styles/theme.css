@@ -451,3 +451,40 @@ body.keyboard-nav textarea:focus {
   background-size: 200% 100%;
   animation: shimmer 1.5s linear infinite;
 }
+
+@keyframes triviaEnter {
+  from {
+    opacity: 0;
+    transform: translateY(33%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes triviaExit {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-33%);
+  }
+}
+
+.trivia-card-enter {
+  animation: triviaEnter 600ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.trivia-card-exit {
+  animation: triviaExit 600ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trivia-card-enter,
+  .trivia-card-exit {
+    animation: none;
+  }
+}

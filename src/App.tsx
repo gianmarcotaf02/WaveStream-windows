@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { tauriApi } from "./api/tauri";
+import { UpdateReminderToast } from "./components/UpdateReminderToast";
 import { useInputNavigation } from "./hooks/useInputNavigation";
 import type { NavProps, Route } from "./navigation/routes";
 import { AllCategoriesScreen } from "./screens/catalog/AllCategoriesScreen";
@@ -94,7 +95,8 @@ export default function App() {
 
   const nav: NavProps = { navigate, replace, clearAndNavigate, goBack };
 
-  switch (current.name) {
+  const renderScreen = () => {
+    switch (current.name) {
     case "splash":
       return <SplashScreen nav={nav} />;
     case "profileSelection":
@@ -159,5 +161,26 @@ export default function App() {
       return <SettingsScreen {...nav} initialSection={current.initialSection} />;
     case "player":
       return <PlayerScreen {...nav} route={current} />;
-  }
+    }
+  };
+
+  return (
+    <>
+      {renderScreen()}
+      <UpdateReminderToast
+        visible={
+          ![
+            "splash",
+            "welcome",
+            "terms",
+            "setup",
+            "tasteSetup",
+            "loading",
+            "player",
+          ].includes(current.name)
+        }
+        onCheckTrigger={current.name === "main"}
+      />
+    </>
+  );
 }

@@ -32,19 +32,32 @@ function isElementVisible(el: HTMLElement): boolean {
 }
 
 function moveSpatialFocus(direction: NavDirection): void {
+  const visibleModals = Array.from(
+    document.querySelectorAll<HTMLElement>('[aria-modal="true"]')
+  ).filter(isElementVisible);
+  const root: ParentNode =
+    visibleModals.length > 0
+      ? visibleModals[visibleModals.length - 1]
+      : document;
+
+  const active = document.activeElement as HTMLElement | null;
   const candidates = Array.from(
-    document.querySelectorAll<HTMLElement>(
+    root.querySelectorAll<HTMLElement>(
       'button:not([disabled]), [href], [role="button"]:not([aria-disabled="true"]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
     )
-  ).filter(isElementVisible);
+  ).filter(
+    (el) =>
+      isElementVisible(el) &&
+      el.closest('[data-no-spatial-nav="true"]') === null &&
+      (!active || el === active || !el.contains(active))
+  );
 
   if (candidates.length === 0) return;
 
-  const active = document.activeElement as HTMLElement | null;
   if (!active || active === document.body || !candidates.includes(active)) {
     const first = candidates[0];
     first.focus();
-    first.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+    first.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
     return;
   }
 
@@ -52,66 +65,82 @@ function moveSpatialFocus(direction: NavDirection): void {
   const ox = origin.left + origin.width / 2;
   const oy = origin.top + origin.height / 2;
 
-  let best: HTMLElement | null = null;
-  let bestScore = Number.POSITIVE_INFINITY;
-  let fallback: HTMLElement | null = null;
-  let fallbackScore = Number.POSITIVE_INFINITY;
+  let alignedBest: HTMLElement | null = null;
+  let alignedBestScore = Number.POSITIVE_INFINITY;
+  let fallbackBest: HTMLElement | null = null;
+  let fallbackBestScore = Number.POSITIVE_INFINITY;
 
   for (const el of candidates) {
     if (el === active) continue;
     const r = el.getBoundingClientRect();
     const cx = r.left + r.width / 2;
     const cy = r.top + r.height / 2;
-    const dx = cx - ox;
-    const dy = cy - oy;
 
     let inDirection = false;
+    let overlap = 0;
     let primary = 0;
     let secondary = 0;
+    let centerOffset = 0;
 
-    switch (direction) {
-      case "right":
-        inDirection = dx > 4;
-        primary = dx;
-        secondary = Math.abs(dy);
-        break;
-      case "left":
-        inDirection = dx < -4;
-        primary = -dx;
-        secondary = Math.abs(dy);
-        break;
-      case "down":
-        inDirection = dy > 4;
-        primary = dy;
-        secondary = Math.abs(dx);
-        break;
-      case "up":
-        inDirection = dy < -4;
-        primary = -dy;
-        secondary = Math.abs(dx);
-        break;
+    if (direction === "right" || direction === "left") {
+      inDirection =
+        direction === "right"
+          ? r.left >= origin.right - 8 || cx > ox + 4
+          : r.right <= origin.left + 8 || cx < ox - 4;
+      overlap = Math.min(origin.bottom, r.bottom) - Math.max(origin.top, r.top);
+      primary = Math.max(
+        0,
+        direction === "right" ? r.left - origin.right : origin.left - r.right
+      );
+      secondary =
+        overlap > 0
+          ? 0
+          : Math.min(
+              Math.abs(r.top - origin.bottom),
+              Math.abs(origin.top - r.bottom)
+            );
+      centerOffset = Math.abs(cy - oy);
+    } else {
+      inDirection =
+        direction === "down"
+          ? r.top >= origin.bottom - 8 || cy > oy + 4
+          : r.bottom <= origin.top + 8 || cy < oy - 4;
+      overlap = Math.min(origin.right, r.right) - Math.max(origin.left, r.left);
+      primary = Math.max(
+        0,
+        direction === "down" ? r.top - origin.bottom : origin.top - r.bottom
+      );
+      secondary =
+        overlap > 0
+          ? 0
+          : Math.min(
+              Math.abs(r.left - origin.right),
+              Math.abs(origin.left - r.right)
+            );
+      centerOffset = Math.abs(cx - ox);
     }
 
     if (!inDirection) continue;
 
-    const euclid = Math.hypot(dx, dy);
-    if (euclid < fallbackScore) {
-      fallbackScore = euclid;
-      fallback = el;
-    }
-
-    // Bias toward elements aligned on the orthogonal axis
-    const score = primary + secondary * 2.2;
-    if (score < bestScore) {
-      bestScore = score;
-      best = el;
+    if (overlap > 0) {
+      const score = primary + centerOffset * 0.25;
+      if (score < alignedBestScore) {
+        alignedBestScore = score;
+        alignedBest = el;
+      }
+    } else {
+      const score = primary + secondary * 3.0;
+      if (score < fallbackBestScore) {
+        fallbackBestScore = score;
+        fallbackBest = el;
+      }
     }
   }
 
-  const target = best ?? fallback;
+  const target = alignedBest ?? fallbackBest;
   if (target) {
     target.focus();
-    target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "smooth" });
+    target.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
   }
 }
 
@@ -130,6 +159,8 @@ function keyToDirection(key: string): NavDirection | null {
   }
 }
 
+const activeNavStack: symbol[] = [];
+
 /**
  * Global keyboard navigation (Arrow keys spatial focus, Enter/Space confirm,
  * Esc/Backspace -> back, Ctrl+F or / -> search) and Gamepad API polling.
@@ -137,6 +168,17 @@ function keyToDirection(key: string): NavDirection | null {
 export function useInputNavigation(options: UseInputNavigationOptions): void {
   const optionsRef = useRef(options);
   optionsRef.current = options;
+  const instanceIdRef = useRef<symbol>(Symbol("useInputNavigation"));
+
+  useEffect(() => {
+    if (options.enabled === false) return;
+    const id = instanceIdRef.current;
+    activeNavStack.push(id);
+    return () => {
+      const idx = activeNavStack.lastIndexOf(id);
+      if (idx !== -1) activeNavStack.splice(idx, 1);
+    };
+  }, [options.enabled]);
 
   // Remove keyboard-nav ring when the user switches back to mouse
   useEffect(() => {
@@ -156,6 +198,8 @@ export function useInputNavigation(options: UseInputNavigationOptions): void {
     if (options.enabled === false) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (activeNavStack[activeNavStack.length - 1] !== instanceIdRef.current) return;
       const opts = optionsRef.current;
       const editable = isEditableElement(e.target);
 
@@ -269,6 +313,10 @@ export function useInputNavigation(options: UseInputNavigationOptions): void {
     };
 
     const poll = (now: number) => {
+      if (activeNavStack[activeNavStack.length - 1] !== instanceIdRef.current) {
+        rafId = requestAnimationFrame(poll);
+        return;
+      }
       const pads = navigator.getGamepads();
       const opts = optionsRef.current;
 
