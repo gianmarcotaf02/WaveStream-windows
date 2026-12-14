@@ -1,0 +1,1310 @@
+use chrono::{Duration, Utc};
+use rusqlite::params;
+use tauri::{AppHandle, Emitter, State};
+
+use crate::ai::{MovieEnding, MovieEndingRequest};
+use crate::commands::{
+    active_playlist_id, active_profile_id, AppState, HomeData, MovieDetailsResponse,
+    OpenSubtitlesStatus, SearchResults, SeriesDetailsResponse, SyncProgressEvent,
+};
+use crate::db::models::{
+    Category, CategoryType, Channel, ContentType, CustomGroup, DownloadedContent, Episode,
+    EpgProgram, Favorite, FavoriteCategory, GroupItem, Movie, Playlist,
+    SerieAMatch as DbSerieAMatch, Series, TasteStatus, UserTaste, WatchProgress,
+};
+use crate::db::now_millis;
+use crate::enrichment::serie_a::SerieAMatch;
+use crate::enrichment::tmdb::TmdbPersonDetails;
+use crate::epg::EpgProgramDto;
+use crate::iptv::playlist_repo::PlaylistDto;
+use crate::iptv::xtream::{XtreamAuthResponse, XtreamClient};
+use crate::player::download::DownloadTaskInfo;
+use crate::subtitles::SubtitleInfo;
+
+fn emit_sync(app: &AppHandle, playlist_id: i64, name: &str, stage: &str, percent: u8, msg: &str) {
+    let _ = app.emit(
+        "sync-progress",
+        SyncProgressEvent {
+            playlist_id,
+            playlist_name: name.to_string(),
+            stage: stage.to_string(),
+            percent,
+            message: msg.to_string(),
+        },
+    );
+}
+
+// =========================================================================
+// Playlist & Sync
+// =========================================================================
+
+#[tauri::command]
+pub fn get_playlists(state: State<'_, AppState>) -> Result<Vec<Playlist>, String> {
+    state.db.get_all_playlists().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn add_m3u_playlist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    url: String,
+) -> Result<Playlist, String> {
+    emit_sync(&app, 0, &name, "downloading", 15, "Scaricamento playlist M3U...");
+    let id = state
+        .playlist_repo
+        .add_m3u_playlist(&name, &url)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = state.db.rebuild_fts();
+    emit_sync(&app, id, &name, "completed", 100, "Playlist M3U importata");
+    state
+        .db
+        .get_playlist_by_id(id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Playlist non trovata".to_string())
+}
+
+#[tauri::command]
+pub async fn add_xtream_playlist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    server: String,
+    username: String,
+    password: String,
+) -> Result<Playlist, String> {
+    emit_sync(&app, 0, &name, "authenticating", 10, "Autenticazione Xtream...");
+    let id = state
+        .playlist_repo
+        .add_xtream_playlist(&name, &server, &username, &password)
+        .await
+        .map_err(|e| e.to_string())?;
+    let _ = state.db.rebuild_fts();
+    emit_sync(&app, id, &name, "completed", 100, "Playlist Xtream importata");
+    state
+        .db
+        .get_playlist_by_id(id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Playlist non trovata".to_string())
+}
+
+#[tauri::command]
+pub async fn refresh_all_playlists(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Vec<Playlist>, String> {
+    let playlists = state.db.get_all_playlists().map_err(|e| e.to_string())?;
+    let enabled: Vec<Playlist> = playlists.into_iter().filter(|p| p.is_enabled).collect();
+    let total = enabled.len().max(1);
+    for (idx, pl) in enabled.iter().enumerate() {
+        let pct = (((idx * 100) / total) as u8).clamp(5, 95);
+        emit_sync(
+            &app,
+            pl.id,
+            &pl.name,
+            "syncing",
+            pct,
+            &format!("Aggiornamento {}...", pl.name),
+        );
+        state
+            .playlist_repo
+            .refresh_playlist(pl.id)
+            .await
+            .map_err(|e| e.to_string())?;
+        emit_sync(&app, pl.id, &pl.name, "completed", 100, "Aggiornata");
+    }
+    let _ = state.db.rebuild_fts();
+    state.db.get_all_playlists().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn update_playlist(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    playlist: Playlist,
+) -> Result<Playlist, String> {
+    let dto = PlaylistDto {
+        id: playlist.id,
+        name: playlist.name.clone(),
+        url: playlist.url.clone(),
+        playlist_type: playlist.playlist_type.clone(),
+        username: playlist.username.clone(),
+        password: playlist.password.clone(),
+        epg_url: playlist.epg_url.clone(),
+        enabled: playlist.is_enabled,
+        last_updated: playlist.last_updated,
+        channel_count: playlist.channel_count.max(0) as usize,
+        movie_count: playlist.movie_count.max(0) as usize,
+        series_count: playlist.series_count.max(0) as usize,
+    };
+    emit_sync(&app, playlist.id, &playlist.name, "updating", 25, "Aggiornamento playlist...");
+    let resynced = state
+        .playlist_repo
+        .update_playlist_and_resync(dto)
+        .await
+        .map_err(|e| e.to_string())?;
+    if resynced {
+        let _ = state.db.rebuild_fts();
+    }
+    emit_sync(&app, playlist.id, &playlist.name, "completed", 100, "Playlist aggiornata");
+    state
+        .db
+        .get_playlist_by_id(playlist.id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Playlist non trovata".to_string())
+}
+
+#[tauri::command]
+pub fn delete_playlist(state: State<'_, AppState>, playlist_id: i64) -> Result<(), String> {
+    state
+        .playlist_repo
+        .delete_playlist(playlist_id)
+        .map_err(|e| e.to_string())?;
+    let _ = state.db.rebuild_fts();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_xtream_account_info(
+    state: State<'_, AppState>,
+    playlist_id: i64,
+) -> Result<XtreamAuthResponse, String> {
+    let pl = state
+        .db
+        .get_playlist_by_id(playlist_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Playlist non trovata".to_string())?;
+    if pl.playlist_type != "xtream" {
+        return Err("La playlist selezionata non è di tipo Xtream".to_string());
+    }
+    let user = pl.username.as_deref().unwrap_or("");
+    let pass = pl.password.as_deref().unwrap_or("");
+    XtreamClient::new()
+        .authenticate(&pl.url, user, pass)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+// =========================================================================
+// Home & Catalog
+// =========================================================================
+
+#[tauri::command]
+pub fn get_home_data(state: State<'_, AppState>) -> Result<HomeData, String> {
+    let profile_id = active_profile_id(&state).ok();
+    let playlist_id = active_playlist_id(&state)?;
+
+    let continue_watching = if let Some(pid) = profile_id {
+        state
+            .db
+            .get_resumable_watch_progress(pid)
+            .map_err(|e| e.to_string())?
+    } else {
+        Vec::new()
+    };
+
+    let (recent_movies, recent_series, categories_movies, categories_series) =
+        if let Some(pl_id) = playlist_id {
+            let mut movies = state
+                .db
+                .get_movies_by_playlist(pl_id, false)
+                .map_err(|e| e.to_string())?;
+            movies.sort_by(|a, b| b.added_at.cmp(&a.added_at));
+            movies.truncate(25);
+
+            let mut series = state
+                .db
+                .get_series_by_playlist(pl_id, false)
+                .map_err(|e| e.to_string())?;
+            series.sort_by(|a, b| b.added_at.cmp(&a.added_at));
+            series.truncate(25);
+
+            let cat_m = state
+                .db
+                .get_categories_by_type(pl_id, CategoryType::Movie, false)
+                .map_err(|e| e.to_string())?;
+            let cat_s = state
+                .db
+                .get_categories_by_type(pl_id, CategoryType::Series, false)
+                .map_err(|e| e.to_string())?;
+            (movies, series, cat_m, cat_s)
+        } else {
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new())
+        };
+
+    let mut favorite_channels = Vec::new();
+    if let Some(pid) = profile_id {
+        let favs = state
+            .db
+            .get_favorites_by_profile(pid)
+            .map_err(|e| e.to_string())?;
+        for f in favs {
+            if f.content_type == ContentType::Channel {
+                if let Ok(Some(ch)) = state.db.get_channel_by_id(f.content_id) {
+                    favorite_channels.push(ch);
+                }
+            }
+        }
+    }
+
+    Ok(HomeData {
+        profile_id,
+        playlist_id,
+        continue_watching,
+        recent_movies,
+        recent_series,
+        favorite_channels,
+        categories_movies,
+        categories_series,
+    })
+}
+
+#[tauri::command]
+pub fn get_categories(
+    state: State<'_, AppState>,
+    playlist_id: Option<i64>,
+    category_type: CategoryType,
+    include_hidden: Option<bool>,
+) -> Result<Vec<Category>, String> {
+    let pl_id = match playlist_id {
+        Some(id) => id,
+        None => match active_playlist_id(&state)? {
+            Some(id) => id,
+            None => return Ok(Vec::new()),
+        },
+    };
+    state
+        .db
+        .get_categories_by_type(pl_id, category_type, include_hidden.unwrap_or(false))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_movies(
+    state: State<'_, AppState>,
+    playlist_id: Option<i64>,
+    category: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<Vec<Movie>, String> {
+    let pl_id = match playlist_id {
+        Some(id) => id,
+        None => match active_playlist_id(&state)? {
+            Some(id) => id,
+            None => return Ok(Vec::new()),
+        },
+    };
+    let all = match category.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(cat) => state
+            .db
+            .get_movies_by_category(pl_id, cat)
+            .map_err(|e| e.to_string())?,
+        None => state
+            .db
+            .get_movies_by_playlist(pl_id, false)
+            .map_err(|e| e.to_string())?,
+    };
+    let start = offset.unwrap_or(0);
+    let len = limit.unwrap_or(usize::MAX);
+    Ok(all.into_iter().skip(start).take(len).collect())
+}
+
+#[tauri::command]
+pub fn get_series(
+    state: State<'_, AppState>,
+    playlist_id: Option<i64>,
+    category: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<Vec<Series>, String> {
+    let pl_id = match playlist_id {
+        Some(id) => id,
+        None => match active_playlist_id(&state)? {
+            Some(id) => id,
+            None => return Ok(Vec::new()),
+        },
+    };
+    let all = match category.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(cat) => state
+            .db
+            .get_series_by_category(pl_id, cat)
+            .map_err(|e| e.to_string())?,
+        None => state
+            .db
+            .get_series_by_playlist(pl_id, false)
+            .map_err(|e| e.to_string())?,
+    };
+    let start = offset.unwrap_or(0);
+    let len = limit.unwrap_or(usize::MAX);
+    Ok(all.into_iter().skip(start).take(len).collect())
+}
+
+#[tauri::command]
+pub fn get_channels(
+    state: State<'_, AppState>,
+    playlist_id: Option<i64>,
+    category: Option<String>,
+    limit: Option<usize>,
+    offset: Option<usize>,
+) -> Result<Vec<Channel>, String> {
+    let pl_id = match playlist_id {
+        Some(id) => id,
+        None => match active_playlist_id(&state)? {
+            Some(id) => id,
+            None => return Ok(Vec::new()),
+        },
+    };
+    let all = match category.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(cat) => state
+            .db
+            .get_channels_by_category(pl_id, cat)
+            .map_err(|e| e.to_string())?,
+        None => state
+            .db
+            .get_channels_by_playlist(pl_id, false)
+            .map_err(|e| e.to_string())?,
+    };
+    let start = offset.unwrap_or(0);
+    let len = limit.unwrap_or(usize::MAX);
+    Ok(all.into_iter().skip(start).take(len).collect())
+}
+
+#[tauri::command]
+pub async fn get_movie_details(
+    state: State<'_, AppState>,
+    movie_id: i64,
+) -> Result<MovieDetailsResponse, String> {
+    let mut movie = state
+        .db
+        .get_movie_by_id(movie_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Film non trovato".to_string())?;
+    let providers = state
+        .db
+        .get_stream_providers_for_movie(movie_id)
+        .map_err(|e| e.to_string())?;
+
+    let tmdb_client = state.effective_tmdb();
+    let mut tmdb_id = movie.tmdb_id.map(|id| id as i64);
+    if tmdb_id.is_none() {
+        let query = movie.clean_name.as_deref().unwrap_or(&movie.name);
+        if let Ok(items) = tmdb_client.search_movie(query, movie.year).await {
+            if let Some(first) = items.first() {
+                tmdb_id = Some(first.id);
+            }
+        }
+    }
+
+    let tmdb_details = if let Some(tid) = tmdb_id {
+        tmdb_client.get_movie_details(tid, true).await.ok()
+    } else {
+        None
+    };
+
+    if let Some(ref td) = tmdb_details {
+        movie.tmdb_id = Some(td.tmdb_id as i32);
+        movie.tmdb_imdb_id = td.imdb_id.clone();
+        movie.tmdb_title = Some(td.title.clone());
+        movie.tmdb_original_title = Some(td.original_title.clone());
+        movie.tmdb_overview = td.overview.clone();
+        movie.tmdb_poster_path = td.poster_path.clone();
+        movie.tmdb_backdrop_path = td.backdrop_path.clone();
+        movie.tmdb_logo_path = td.logo_path.clone();
+        movie.tmdb_vote_average = Some(td.vote_average);
+        movie.tmdb_release_date = td.release_date.clone();
+        movie.tmdb_runtime = td.runtime;
+        movie.tmdb_director = td.director.clone();
+        movie.tmdb_trailer_key = td.trailer_key.clone();
+        movie.tmdb_age_rating = td.certification.clone();
+        movie.tmdb_genres = Some(td.genres.join(", "));
+        movie.tmdb_cast_json = serde_json::to_string(&td.cast).ok();
+        movie.tmdb_crew_json = serde_json::to_string(&td.crew).ok();
+        movie.tmdb_logo_options_json = serde_json::to_string(&td.logo_options).ok();
+        let _ = state.db.update_movie_tmdb(&movie);
+    }
+
+    let ratings = state
+        .effective_ratings()
+        .get_ratings(
+            movie.tmdb_imdb_id.as_deref(),
+            movie.tmdb_title.as_deref().unwrap_or(&movie.name),
+            movie.year,
+            false,
+        )
+        .await;
+
+    if let Some(ref r) = ratings {
+        let imdb_str = r.imdb_rating.map(|v| format!("{v:.1}"));
+        let _ = state.db.update_movie_omdb(
+            movie.id,
+            imdb_str.as_deref(),
+            r.rotten_tomatoes_score,
+            r.metacritic_score,
+            r.audience_score,
+        );
+    }
+
+    let pid = active_profile_id(&state).ok();
+    let watch_progress = if let Some(p) = pid {
+        state
+            .db
+            .get_watch_progress(p, ContentType::Movie, movie_id)
+            .map_err(|e| e.to_string())?
+    } else {
+        None
+    };
+    let is_favorite = if let Some(p) = pid {
+        state
+            .db
+            .get_favorite(p, ContentType::Movie, movie_id)
+            .map_err(|e| e.to_string())?
+            .is_some()
+    } else {
+        false
+    };
+
+    Ok(MovieDetailsResponse {
+        movie,
+        providers,
+        tmdb: tmdb_details,
+        ratings,
+        watch_progress,
+        is_favorite,
+    })
+}
+
+#[tauri::command]
+pub async fn get_series_details(
+    state: State<'_, AppState>,
+    series_id: i64,
+) -> Result<SeriesDetailsResponse, String> {
+    let series = state
+        .db
+        .get_series_by_id(series_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "Serie non trovata".to_string())?;
+    let _ = state
+        .playlist_repo
+        .load_series_episodes(series_id, false)
+        .await;
+    let episodes = state
+        .db
+        .get_episodes_by_series(series_id)
+        .map_err(|e| e.to_string())?;
+
+    let tmdb_client = state.effective_tmdb();
+    let mut tmdb_id = series.tmdb_id.map(|id| id as i64);
+    if tmdb_id.is_none() {
+        if let Ok(items) = tmdb_client.search_tv(&series.name, series.year).await {
+            if let Some(first) = items.first() {
+                tmdb_id = Some(first.id);
+            }
+        }
+    }
+    let tmdb_details = if let Some(tid) = tmdb_id {
+        tmdb_client.get_series_details(tid, true).await.ok()
+    } else {
+        None
+    };
+
+    let imdb_id = tmdb_details
+        .as_ref()
+        .and_then(|t| t.imdb_id.as_deref())
+        .or(series.tmdb_imdb_id.as_deref());
+    let ratings = state
+        .effective_ratings()
+        .get_ratings(
+            imdb_id,
+            tmdb_details
+                .as_ref()
+                .map(|t| t.name.as_str())
+                .unwrap_or(&series.name),
+            series.year,
+            true,
+        )
+        .await;
+
+    let is_favorite = if let Ok(p) = active_profile_id(&state) {
+        state
+            .db
+            .get_favorite(p, ContentType::Series, series_id)
+            .map_err(|e| e.to_string())?
+            .is_some()
+    } else {
+        false
+    };
+
+    Ok(SeriesDetailsResponse {
+        series,
+        episodes,
+        tmdb: tmdb_details,
+        ratings,
+        is_favorite,
+    })
+}
+
+#[tauri::command]
+pub async fn get_series_episodes(
+    state: State<'_, AppState>,
+    series_id: i64,
+    force_refresh: Option<bool>,
+) -> Result<Vec<Episode>, String> {
+    let _ = state
+        .playlist_repo
+        .load_series_episodes(series_id, force_refresh.unwrap_or(false))
+        .await;
+    state
+        .db
+        .get_episodes_by_series(series_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_person_details(
+    state: State<'_, AppState>,
+    person_id: i64,
+) -> Result<TmdbPersonDetails, String> {
+    state
+        .effective_tmdb()
+        .get_person_details(person_id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn search_global(
+    state: State<'_, AppState>,
+    query: String,
+    limit_per_type: Option<usize>,
+) -> Result<SearchResults, String> {
+    let res = state
+        .db
+        .search_fts(&query, limit_per_type.unwrap_or(20))
+        .map_err(|e| e.to_string())?;
+    Ok(SearchResults {
+        channels: res.channels,
+        movies: res.movies,
+        series: res.series,
+    })
+}
+
+#[tauri::command]
+pub async fn get_serie_a_matches(
+    state: State<'_, AppState>,
+    date_from: Option<String>,
+    date_to: Option<String>,
+) -> Result<Vec<SerieAMatch>, String> {
+    let today = Utc::now().date_naive();
+    let from = date_from.unwrap_or_else(|| (today - Duration::days(3)).format("%Y-%m-%d").to_string());
+    let to = date_to.unwrap_or_else(|| (today + Duration::days(10)).format("%Y-%m-%d").to_string());
+
+    match state.serie_a.get_matches(&from, &to).await {
+        Ok(matches) => {
+            let now = now_millis();
+            let db_rows: Vec<DbSerieAMatch> = matches
+                .iter()
+                .map(|m| DbSerieAMatch {
+                    id: m.id,
+                    utc_date_millis: m.utc_date_millis,
+                    status: m.status.clone(),
+                    matchday: m.matchday,
+                    home_name: m.home_team.name.clone().unwrap_or_default(),
+                    home_short_name: m.home_team.short_name.clone().unwrap_or_default(),
+                    home_tla: m.home_team.tla.clone().unwrap_or_default(),
+                    home_crest: m.home_team.crest.clone(),
+                    away_name: m.away_team.name.clone().unwrap_or_default(),
+                    away_short_name: m.away_team.short_name.clone().unwrap_or_default(),
+                    away_tla: m.away_team.tla.clone().unwrap_or_default(),
+                    away_crest: m.away_team.crest.clone(),
+                    home_score: m.home_score,
+                    away_score: m.away_score,
+                    last_updated: now,
+                })
+                .collect();
+            let _ = state.db.upsert_serie_a_matches_batch(&db_rows);
+            Ok(matches)
+        }
+        Err(err) => {
+            let cached = state.db.get_serie_a_matches().map_err(|e| e.to_string())?;
+            if cached.is_empty() {
+                return Err(err.to_string());
+            }
+            Ok(cached
+                .into_iter()
+                .map(|m| SerieAMatch {
+                    id: m.id,
+                    utc_date: String::new(),
+                    utc_date_millis: m.utc_date_millis,
+                    status: m.status,
+                    matchday: m.matchday,
+                    home_team: crate::enrichment::serie_a::SerieATeam {
+                        id: None,
+                        name: Some(m.home_name),
+                        short_name: Some(m.home_short_name),
+                        tla: Some(m.home_tla),
+                        crest: m.home_crest,
+                    },
+                    away_team: crate::enrichment::serie_a::SerieATeam {
+                        id: None,
+                        name: Some(m.away_name),
+                        short_name: Some(m.away_short_name),
+                        tla: Some(m.away_tla),
+                        crest: m.away_crest,
+                    },
+                    home_score: m.home_score,
+                    away_score: m.away_score,
+                })
+                .collect())
+        }
+    }
+}
+
+// =========================================================================
+// User Actions: Favorites, Custom Groups, History, Watch Progress, Tastes
+// =========================================================================
+
+#[tauri::command]
+pub fn toggle_favorite(
+    state: State<'_, AppState>,
+    content_type: ContentType,
+    content_id: i64,
+    title: String,
+    poster_url: Option<String>,
+    category: Option<String>,
+) -> Result<bool, String> {
+    let profile_id = active_profile_id(&state)?;
+    let existing = state
+        .db
+        .get_favorite(profile_id, content_type, content_id)
+        .map_err(|e| e.to_string())?;
+    if existing.is_some() {
+        state
+            .db
+            .remove_favorite(profile_id, content_type, content_id)
+            .map_err(|e| e.to_string())?;
+        Ok(false)
+    } else {
+        state
+            .db
+            .add_favorite(&Favorite {
+                id: 0,
+                profile_id,
+                content_type,
+                content_id,
+                title,
+                poster_url,
+                category,
+                added_at: now_millis(),
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+pub fn toggle_category_favorite(
+    state: State<'_, AppState>,
+    category_type: String,
+    category_name: String,
+) -> Result<bool, String> {
+    let profile_id = active_profile_id(&state)?;
+    let existing = state
+        .db
+        .get_favorite_categories(profile_id, Some(&category_type))
+        .map_err(|e| e.to_string())?;
+    if existing.iter().any(|c| c.category_name == category_name) {
+        state
+            .db
+            .remove_favorite_category(profile_id, &category_type, &category_name)
+            .map_err(|e| e.to_string())?;
+        Ok(false)
+    } else {
+        state
+            .db
+            .add_favorite_category(&FavoriteCategory {
+                id: 0,
+                profile_id,
+                category_type,
+                category_name,
+                added_at: now_millis(),
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(true)
+    }
+}
+
+#[tauri::command]
+pub fn get_favorites(state: State<'_, AppState>) -> Result<Vec<Favorite>, String> {
+    let profile_id = active_profile_id(&state)?;
+    state
+        .db
+        .get_favorites_by_profile(profile_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_custom_groups(state: State<'_, AppState>) -> Result<Vec<CustomGroup>, String> {
+    let profile_id = active_profile_id(&state)?;
+    state
+        .db
+        .get_custom_groups_by_profile(profile_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn create_custom_group(
+    state: State<'_, AppState>,
+    name: String,
+    description: Option<String>,
+    color: Option<String>,
+) -> Result<CustomGroup, String> {
+    let profile_id = active_profile_id(&state)?;
+    let now = now_millis();
+    let group = CustomGroup {
+        id: 0,
+        profile_id,
+        name: name.trim().to_string(),
+        description,
+        cover_url: None,
+        color: color.unwrap_or_else(|| "#8B5CF6".to_string()),
+        auto_play_next: true,
+        loop_playback: false,
+        display_order: 0,
+        created_at: now,
+        updated_at: now,
+    };
+    let id = state
+        .db
+        .insert_custom_group(&group)
+        .map_err(|e| e.to_string())?;
+    Ok(CustomGroup { id, ..group })
+}
+
+#[tauri::command]
+pub fn rename_custom_group(
+    state: State<'_, AppState>,
+    group_id: i64,
+    name: String,
+) -> Result<(), String> {
+    let now = now_millis();
+    state
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "UPDATE custom_groups SET name = ?1, updatedAt = ?2 WHERE id = ?3",
+                params![name.trim(), now, group_id],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_custom_group(state: State<'_, AppState>, group_id: i64) -> Result<(), String> {
+    state
+        .db
+        .delete_custom_group(group_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn add_to_custom_group(
+    state: State<'_, AppState>,
+    group_id: i64,
+    content_type: ContentType,
+    content_id: i64,
+    title: String,
+    subtitle: Option<String>,
+    poster_url: Option<String>,
+    stream_url: Option<String>,
+) -> Result<i64, String> {
+    state
+        .db
+        .upsert_group_item(&GroupItem {
+            id: 0,
+            group_id,
+            content_type,
+            content_id,
+            display_order: 0,
+            title,
+            subtitle,
+            poster_url,
+            stream_url,
+            is_watched: false,
+            added_at: now_millis(),
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn remove_from_custom_group(
+    state: State<'_, AppState>,
+    group_id: i64,
+    content_type: ContentType,
+    content_id: i64,
+) -> Result<(), String> {
+    state
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM group_items WHERE groupId = ?1 AND contentType = ?2 AND contentId = ?3",
+                params![group_id, content_type.as_str(), content_id],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_group_items(state: State<'_, AppState>, group_id: i64) -> Result<Vec<GroupItem>, String> {
+    state
+        .db
+        .get_group_items(group_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_history(state: State<'_, AppState>) -> Result<Vec<WatchProgress>, String> {
+    let profile_id = active_profile_id(&state)?;
+    let all = state
+        .db
+        .get_all_watch_progress()
+        .map_err(|e| e.to_string())?;
+    let mut filtered: Vec<WatchProgress> = all
+        .into_iter()
+        .filter(|w| w.profile_id == profile_id)
+        .collect();
+    filtered.sort_by(|a, b| b.last_watched_at.cmp(&a.last_watched_at));
+    Ok(filtered)
+}
+
+#[tauri::command]
+pub fn delete_history_items(state: State<'_, AppState>, ids: Vec<i64>) -> Result<(), String> {
+    let profile_id = active_profile_id(&state)?;
+    state
+        .db
+        .with_tx(|tx| {
+            let mut stmt = tx.prepare_cached(
+                "DELETE FROM watch_progress WHERE id = ?1 AND profileId = ?2",
+            )?;
+            for id in ids {
+                stmt.execute(params![id, profile_id])?;
+            }
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn clear_history(state: State<'_, AppState>) -> Result<(), String> {
+    let profile_id = active_profile_id(&state)?;
+    state
+        .db
+        .with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM watch_progress WHERE profileId = ?1",
+                params![profile_id],
+            )?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn mark_watched(
+    state: State<'_, AppState>,
+    content_type: ContentType,
+    content_id: i64,
+    series_id: Option<i64>,
+    season: Option<i32>,
+    episode: Option<i32>,
+    watched: bool,
+) -> Result<(), String> {
+    let profile_id = active_profile_id(&state)?;
+    let now = now_millis();
+    if watched {
+        state
+            .db
+            .upsert_watch_progress(&WatchProgress {
+                id: 0,
+                profile_id,
+                content_type,
+                content_id,
+                series_id,
+                season,
+                episode,
+                position: 100,
+                duration: 100,
+                is_completed: true,
+                last_watched_at: now,
+                created_at: now,
+            })
+            .map_err(|e| e.to_string())?;
+    } else {
+        state
+            .db
+            .delete_watch_progress(profile_id, content_type, content_id)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_watch_progress(
+    state: State<'_, AppState>,
+    content_type: ContentType,
+    content_id: i64,
+    series_id: Option<i64>,
+    season: Option<i32>,
+    episode: Option<i32>,
+    position: i64,
+    duration: i64,
+) -> Result<WatchProgress, String> {
+    let profile_id = active_profile_id(&state)?;
+    let now = now_millis();
+    let is_completed = WatchProgress::compute_is_completed(position, duration);
+    let wp = WatchProgress {
+        id: 0,
+        profile_id,
+        content_type,
+        content_id,
+        series_id,
+        season,
+        episode,
+        position,
+        duration,
+        is_completed,
+        last_watched_at: now,
+        created_at: now,
+    };
+    let id = state
+        .db
+        .upsert_watch_progress(&wp)
+        .map_err(|e| e.to_string())?;
+    Ok(WatchProgress { id, ..wp })
+}
+
+#[tauri::command]
+pub fn get_watch_progress(
+    state: State<'_, AppState>,
+    content_type: ContentType,
+    content_id: i64,
+) -> Result<Option<WatchProgress>, String> {
+    let profile_id = active_profile_id(&state)?;
+    state
+        .db
+        .get_watch_progress(profile_id, content_type, content_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_taste_status(
+    state: State<'_, AppState>,
+    content_type: ContentType,
+    tmdb_id: i32,
+    title: String,
+    poster_path: Option<String>,
+    year: Option<i32>,
+    status: Option<TasteStatus>,
+) -> Result<(), String> {
+    let profile_id = active_profile_id(&state)?;
+    match status {
+        Some(st) => {
+            state
+                .db
+                .insert_user_taste(&UserTaste {
+                    id: 0,
+                    profile_id,
+                    content_type,
+                    tmdb_id,
+                    title,
+                    poster_path,
+                    year,
+                    status: st,
+                    added_at: now_millis(),
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        None => {
+            state
+                .db
+                .with_conn(|conn| {
+                    conn.execute(
+                        "DELETE FROM user_taste WHERE profileId = ?1 AND contentType = ?2 AND tmdbId = ?3",
+                        params![profile_id, content_type.as_str(), tmdb_id],
+                    )?;
+                    Ok(())
+                })
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_user_tastes(state: State<'_, AppState>) -> Result<Vec<UserTaste>, String> {
+    let profile_id = active_profile_id(&state)?;
+    state
+        .db
+        .get_user_taste_by_profile(profile_id)
+        .map_err(|e| e.to_string())
+}
+
+// =========================================================================
+// AI, Subtitles, EPG, Downloads
+// =========================================================================
+
+#[tauri::command]
+pub async fn get_movie_ending(
+    state: State<'_, AppState>,
+    title: String,
+    original_title: Option<String>,
+    year: String,
+    director: Option<String>,
+) -> Result<MovieEnding, String> {
+    let user_key = state.prefs.get_openrouter_api_key();
+    let req = MovieEndingRequest {
+        title,
+        original_title,
+        year,
+        director,
+    };
+    state
+        .movie_ending
+        .get_ending(&req, user_key.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn os_login(
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+) -> Result<OpenSubtitlesStatus, String> {
+    let auth = state
+        .opensubtitles
+        .login(&username, &password)
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = OpenSubtitlesStatus {
+        logged_in: true,
+        username: Some(auth.username),
+        remaining_downloads: auth.remaining_downloads,
+        vip: auth.vip,
+    };
+    *state.os_status.write().await = status.clone();
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn os_logout(state: State<'_, AppState>) -> Result<(), String> {
+    state.opensubtitles.logout().await;
+    *state.os_status.write().await = OpenSubtitlesStatus::default();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn os_status(state: State<'_, AppState>) -> Result<OpenSubtitlesStatus, String> {
+    Ok(state.os_status.read().await.clone())
+}
+
+#[tauri::command]
+pub async fn os_search_subtitles(
+    state: State<'_, AppState>,
+    query: Option<String>,
+    imdb_id: Option<String>,
+    tmdb_id: Option<i64>,
+    languages: String,
+    media_type: Option<String>,
+    season: Option<i32>,
+    episode: Option<i32>,
+) -> Result<Vec<SubtitleInfo>, String> {
+    state
+        .opensubtitles
+        .search_subtitles(
+            query.as_deref(),
+            imdb_id.as_deref(),
+            tmdb_id,
+            &languages,
+            media_type.as_deref(),
+            season,
+            episode,
+        )
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn os_download_subtitle(
+    state: State<'_, AppState>,
+    file_id: i64,
+    content_title: String,
+) -> Result<String, String> {
+    let path = state
+        .opensubtitles
+        .download_subtitle(file_id, &content_title)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub async fn refresh_epg(
+    state: State<'_, AppState>,
+    playlist_id: Option<i64>,
+    force: Option<bool>,
+) -> Result<(), String> {
+    let force = force.unwrap_or(false);
+    let pl_id = match playlist_id {
+        Some(id) => Some(id),
+        None => active_playlist_id(&state)?,
+    };
+    if let Some(id) = pl_id {
+        if let Some(pl) = state.db.get_playlist_by_id(id).map_err(|e| e.to_string())? {
+            if let Some(epg_url) = pl.epg_url.as_deref().filter(|s| !s.trim().is_empty()) {
+                state
+                    .epg_repo
+                    .load_epg_from_url(epg_url, force)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+            if pl.playlist_type == "xtream" {
+                state
+                    .epg_repo
+                    .load_epg_from_xtream(
+                        &pl.url,
+                        pl.username.as_deref().unwrap_or(""),
+                        pl.password.as_deref().unwrap_or(""),
+                        force,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(());
+            }
+        }
+    }
+    if let Some(custom_epg) = state.prefs.snapshot().epg_url.filter(|s| !s.trim().is_empty()) {
+        state
+            .epg_repo
+            .load_epg_from_url(&custom_epg, force)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_epg_programs(
+    state: State<'_, AppState>,
+    channel_id: i64,
+    from_ms: Option<i64>,
+    to_ms: Option<i64>,
+) -> Result<Vec<EpgProgram>, String> {
+    let now = now_millis();
+    let from = from_ms.unwrap_or(now - 2 * 60 * 60 * 1000);
+    let to = to_ms.unwrap_or(now + 24 * 60 * 60 * 1000);
+    let db_progs = state
+        .db
+        .get_epg_for_channel_range(channel_id, from, to)
+        .map_err(|e| e.to_string())?;
+    if !db_progs.is_empty() {
+        return Ok(db_progs);
+    }
+
+    if let Some(ch) = state.db.get_channel_by_id(channel_id).map_err(|e| e.to_string())? {
+        let mut keys = Vec::new();
+        if let Some(ref eid) = ch.xtream_epg_channel_id {
+            keys.push(eid.clone());
+        }
+        keys.push(ch.name.clone());
+        let dtos: Vec<EpgProgramDto> = state.epg_repo.get_programs_for_channel_with_fallback(&keys);
+        let mapped = dtos
+            .into_iter()
+            .filter(|p| p.end_time > from && p.start_time < to)
+            .map(|p| EpgProgram {
+                id: 0,
+                channel_id,
+                epg_channel_id: p.channel_id,
+                title: p.title,
+                description: p.description,
+                start_time: p.start_time,
+                end_time: p.end_time,
+                category: p.category,
+                icon_url: p.icon_url,
+                rating: None,
+                episode: p.episode,
+                has_catchup: ch.has_catchup,
+                catchup_url: None,
+                added_at: now,
+            })
+            .collect();
+        return Ok(mapped);
+    }
+    Ok(Vec::new())
+}
+
+#[tauri::command]
+pub async fn enqueue_download(
+    state: State<'_, AppState>,
+    id: String,
+    title: String,
+    url: String,
+    content_type: Option<ContentType>,
+    content_id: Option<i64>,
+    poster_url: Option<String>,
+    series_id: Option<i64>,
+    series_name: Option<String>,
+    season_number: Option<i32>,
+    episode_number: Option<i32>,
+) -> Result<DownloadTaskInfo, String> {
+    let task = state
+        .downloads
+        .enqueue_download(id.clone(), title.clone(), url.clone())
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let (Some(ct), Some(cid)) = (content_type, content_id) {
+        let _ = state.db.insert_downloaded_content(&DownloadedContent {
+            id: 0,
+            content_type: ct,
+            content_id: cid,
+            title,
+            poster_url,
+            downloaded_at: now_millis(),
+            download_size: 0,
+            cache_key: id,
+            stream_url: url,
+            series_id,
+            series_name,
+            season_number,
+            episode_number,
+            download_progress: 0,
+            is_complete: false,
+        });
+    }
+    Ok(task)
+}
+
+#[tauri::command]
+pub async fn get_downloads(state: State<'_, AppState>) -> Result<Vec<DownloadTaskInfo>, String> {
+    Ok(state.downloads.list_tasks().await)
+}
+
+#[tauri::command]
+pub async fn cancel_download(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.downloads.cancel_download(&id).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_download(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    state.downloads.remove_download(&id).await;
+    let _ = state.db.with_conn(|conn| {
+        conn.execute("DELETE FROM downloaded_content WHERE cacheKey = ?1", params![id])?;
+        Ok(())
+    });
+    Ok(())
+}

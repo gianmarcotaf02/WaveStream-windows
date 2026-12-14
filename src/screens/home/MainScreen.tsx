@@ -1,0 +1,1704 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Bookmark,
+  Check,
+  Edit3,
+  Film,
+  Heart,
+  Plus,
+  Trash2,
+} from "lucide-react";
+import {
+  Category,
+  Channel,
+  ContentType,
+  CustomGroup,
+  Favorite,
+  GroupItem,
+  HomeData,
+  Movie,
+  Profile,
+  SerieAMatch,
+  Series,
+  WatchProgress,
+  tauriApi,
+} from "../../api/tauri";
+import {
+  AuroraBackground,
+  CarouselItemData,
+  ContinueWatchingCarousel,
+  ContinueWatchingItemData,
+  GlassDialog,
+  GlassSurface,
+  SkeletonLoader,
+  TvCarouselRow,
+  TvContentCard,
+  WindowTitleBar,
+} from "../../components";
+import { MainTab, NavProps } from "../../navigation/routes";
+import { HeroCarousel, HeroSlide } from "./HeroCarousel";
+import { MiniTopBar } from "./MiniTopBar";
+
+export interface MainScreenProps {
+  nav: NavProps;
+  initialTab?: MainTab;
+}
+
+function tmdbPoster(path: string | null | undefined): string | null {
+  if (!path) return null;
+  if (path.startsWith("http")) return path;
+  return `https://image.tmdb.org/t/p/w342${path}`;
+}
+
+function tmdbBackdrop(path: string | null | undefined): string | null {
+  if (!path) return null;
+  if (path.startsWith("http")) return path;
+  return `https://image.tmdb.org/t/p/w780${path}`;
+}
+
+function movieToCard(m: Movie, favSet: Set<string>, watchedSet: Set<string>): CarouselItemData {
+  return {
+    id: m.id,
+    title: m.tmdbTitle || m.cleanName || m.name,
+    contentType: "MOVIE",
+    posterUrl: tmdbPoster(m.tmdbPosterPath) || m.logoUrl,
+    backdropUrl: tmdbBackdrop(m.tmdbBackdropPath) || m.xtreamBackdropUrl,
+    rating: m.tmdbVoteAverage,
+    isWatched: watchedSet.has(`MOVIE_${m.id}`),
+    isFavorite: favSet.has(`MOVIE_${m.id}`),
+    year: m.year,
+  };
+}
+
+function seriesToCard(s: Series, favSet: Set<string>, watchedSet: Set<string>): CarouselItemData {
+  return {
+    id: s.id,
+    title: s.tmdbName || s.name,
+    contentType: "SERIES",
+    posterUrl: tmdbPoster(s.tmdbPosterPath) || s.logoUrl,
+    backdropUrl: tmdbBackdrop(s.tmdbBackdropPath) || s.xtreamBackdropUrl,
+    rating: s.tmdbVoteAverage,
+    isWatched: watchedSet.has(`SERIES_${s.id}`),
+    isFavorite: favSet.has(`SERIES_${s.id}`),
+    year: s.year,
+  };
+}
+
+function channelToCard(c: Channel, favSet: Set<string>): CarouselItemData {
+  return {
+    id: c.id,
+    title: c.name,
+    contentType: "CHANNEL",
+    posterUrl: c.logoUrl,
+    isFavorite: favSet.has(`CHANNEL_${c.id}`),
+  };
+}
+
+function categoryToCard(cat: Category): CarouselItemData {
+  return {
+    id: cat.name,
+    title: cat.name,
+    contentType:
+      cat.type === "MOVIE"
+        ? "CATEGORY_MOVIE"
+        : cat.type === "SERIES"
+          ? "CATEGORY_SERIES"
+          : "CATEGORY_LIVE",
+    contentCount: cat.itemCount,
+  };
+}
+
+export const MainScreen: React.FC<MainScreenProps> = ({
+  nav,
+  initialTab = "HOME",
+}) => {
+  const [selectedTab, setSelectedTab] = useState<MainTab>(initialTab);
+  const [loading, setLoading] = useState(true);
+  const [profile, setProfile] = useState<Profile | null>(null);
+  const [homeData, setHomeData] = useState<HomeData | null>(null);
+  const [allMovies, setAllMovies] = useState<Movie[]>([]);
+  const [allSeries, setAllSeries] = useState<Series[]>([]);
+  const [serieAMatches, setSerieAMatches] = useState<SerieAMatch[]>([]);
+  const [favorites, setFavorites] = useState<Favorite[]>([]);
+  const [history, setHistory] = useState<WatchProgress[]>([]);
+  const [groups, setGroups] = useState<CustomGroup[]>([]);
+  const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
+  const [groupItems, setGroupItems] = useState<GroupItem[]>([]);
+
+  // Favorites sub-filter
+  const [favFilter, setFavFilter] = useState<"ALL" | ContentType>("ALL");
+
+  // Lists CRUD dialogs
+  const [groupDialogOpen, setGroupDialogOpen] = useState(false);
+  const [editingGroup, setEditingGroup] = useState<CustomGroup | null>(null);
+  const [groupNameInput, setGroupNameInput] = useState("");
+  const [groupDescInput, setGroupDescInput] = useState("");
+
+  // Add-to-list dialog from Hero
+  const [addToListTarget, setAddToListTarget] = useState<HeroSlide | null>(
+    null
+  );
+
+  useEffect(() => {
+    setSelectedTab(initialTab);
+  }, [initialTab]);
+
+  const loadAllData = useCallback(async () => {
+    try {
+      const [
+        prefs,
+        profiles,
+        home,
+        movies,
+        series,
+        favs,
+        hist,
+        customGroups,
+        matches,
+      ] = await Promise.all([
+        tauriApi.getPrefs(),
+        tauriApi.getProfiles(),
+        tauriApi.getHomeData(),
+        tauriApi.getMovies(undefined, undefined, 80, 0),
+        tauriApi.getSeries(undefined, undefined, 80, 0),
+        tauriApi.getFavorites(),
+        tauriApi.getHistory(),
+        tauriApi.getCustomGroups(),
+        tauriApi.getSerieAMatches().catch(() => [] as SerieAMatch[]),
+      ]);
+
+      const activeProf =
+        profiles.find((p) => p.id === (home.profileId ?? prefs.currentProfileId)) ??
+        profiles.find((p) => p.isLastUsed) ??
+        profiles[0] ??
+        null;
+
+      setProfile(activeProf);
+      setHomeData(home);
+      setAllMovies(movies);
+      setAllSeries(series);
+      setFavorites(favs);
+      setHistory(hist);
+      setGroups(customGroups);
+      setSerieAMatches(matches);
+
+      if (customGroups.length > 0 && selectedGroupId === null) {
+        setSelectedGroupId(customGroups[0].id);
+      }
+    } catch (err) {
+      console.error("Errore caricamento MainScreen:", err);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedGroupId]);
+
+  useEffect(() => {
+    loadAllData();
+  }, [loadAllData]);
+
+  useEffect(() => {
+    if (selectedGroupId == null) {
+      setGroupItems([]);
+      return;
+    }
+    tauriApi
+      .getGroupItems(selectedGroupId)
+      .then(setGroupItems)
+      .catch(() => setGroupItems([]));
+  }, [selectedGroupId]);
+
+  const favoriteKeys = useMemo(() => {
+    const s = new Set<string>();
+    for (const f of favorites) {
+      s.add(`${f.contentType}_${f.contentId}`);
+    }
+    return s;
+  }, [favorites]);
+
+  const watchedKeys = useMemo(() => {
+    const s = new Set<string>();
+    for (const h of history) {
+      if (h.isCompleted) {
+        s.add(`${h.contentType}_${h.contentId}`);
+      }
+    }
+    return s;
+  }, [history]);
+
+  const progressMap = useMemo(() => {
+    const map = new Map<string, WatchProgress>();
+    for (const h of history) {
+      map.set(`${h.contentType}_${h.contentId}`, h);
+    }
+    return map;
+  }, [history]);
+
+  const movieMap = useMemo(() => {
+    const m = new Map<number, Movie>();
+    for (const item of [...(homeData?.recentMovies ?? []), ...allMovies]) {
+      m.set(item.id, item);
+    }
+    return m;
+  }, [homeData?.recentMovies, allMovies]);
+
+  const seriesMap = useMemo(() => {
+    const m = new Map<number, Series>();
+    for (const item of [...(homeData?.recentSeries ?? []), ...allSeries]) {
+      m.set(item.id, item);
+    }
+    return m;
+  }, [homeData?.recentSeries, allSeries]);
+
+  // Hero slides per tab
+  const heroSlides: HeroSlide[] = useMemo(() => {
+    const recentM = homeData?.recentMovies ?? allMovies;
+    const recentS = homeData?.recentSeries ?? allSeries;
+
+    if (selectedTab === "MOVIES") {
+      return recentM.slice(0, 6).map((movie) => ({ kind: "movie", movie }));
+    }
+    if (selectedTab === "SERIES") {
+      return recentS.slice(0, 6).map((series) => ({ kind: "series", series }));
+    }
+
+    const combined: HeroSlide[] = [];
+    const maxVod = 5;
+    for (let i = 0; i < maxVod; i++) {
+      if (recentM[i]) combined.push({ kind: "movie", movie: recentM[i] });
+      if (recentS[i] && combined.length < maxVod) {
+        combined.push({ kind: "series", series: recentS[i] });
+      }
+    }
+
+    // Add up to 2 upcoming/live Serie A matches
+    const activeMatches = serieAMatches
+      .filter((m) => m.status !== "FINISHED")
+      .slice(0, 2);
+    for (const match of activeMatches) {
+      combined.push({ kind: "serieA", match });
+    }
+
+    return combined;
+  }, [selectedTab, homeData, allMovies, allSeries, serieAMatches]);
+
+  // Continue Watching items
+  const continueWatchingItems: ContinueWatchingItemData[] = useMemo(() => {
+    const list = homeData?.continueWatching ?? [];
+    return list
+      .filter((wp) => !wp.isCompleted && wp.duration > 0)
+      .map((wp) => {
+        const pct = Math.max(
+          2,
+          Math.min(99, Math.round((wp.position / wp.duration) * 100))
+        );
+        const remMins = Math.max(
+          1,
+          Math.round((wp.duration - wp.position) / 60)
+        );
+        if (wp.contentType === "MOVIE") {
+          const m = movieMap.get(wp.contentId);
+          return {
+            watchProgressId: wp.id,
+            title: m ? m.tmdbTitle || m.cleanName || m.name : `Film #${wp.contentId}`,
+            posterUrl: m ? tmdbPoster(m.tmdbPosterPath) || m.logoUrl : null,
+            backdropUrl: m ? tmdbBackdrop(m.tmdbBackdropPath) : null,
+            progressPercent: pct,
+            remainingMinutes: remMins,
+            isSeries: false,
+          };
+        }
+        const sId = wp.seriesId ?? wp.contentId;
+        const s = seriesMap.get(sId);
+        return {
+          watchProgressId: wp.id,
+          title: s ? s.tmdbName || s.name : `Serie #${sId}`,
+          posterUrl: s ? tmdbPoster(s.tmdbPosterPath) || s.logoUrl : null,
+          backdropUrl: s ? tmdbBackdrop(s.tmdbBackdropPath) : null,
+          progressPercent: pct,
+          remainingMinutes: remMins,
+          isSeries: true,
+          seasonNumber: wp.season,
+          episodeNumber: wp.episode,
+        };
+      });
+  }, [homeData?.continueWatching, movieMap, seriesMap]);
+
+  // Top 10 Movies & Series
+  const top10Movies = useMemo(() => {
+    return [...allMovies]
+      .sort((a, b) => (b.tmdbPopularity ?? 0) - (a.tmdbPopularity ?? 0))
+      .slice(0, 10)
+      .map((m) => movieToCard(m, favoriteKeys, watchedKeys));
+  }, [allMovies, favoriteKeys, watchedKeys]);
+
+  const top10Series = useMemo(() => {
+    return [...allSeries]
+      .sort((a, b) => (b.tmdbPopularity ?? 0) - (a.tmdbPopularity ?? 0))
+      .slice(0, 10)
+      .map((s) => seriesToCard(s, favoriteKeys, watchedKeys));
+  }, [allSeries, favoriteKeys, watchedKeys]);
+
+  // Handlers
+  const handleCarouselItemClick = (item: CarouselItemData) => {
+    if (item.contentType === "MOVIE") {
+      const m = movieMap.get(Number(item.id));
+      nav.navigate({
+        name: "details",
+        contentType: "MOVIE",
+        contentId: Number(item.id),
+        tmdbId: m?.tmdbId,
+      });
+    } else if (item.contentType === "SERIES") {
+      const s = seriesMap.get(Number(item.id));
+      nav.navigate({
+        name: "details",
+        contentType: "SERIES",
+        contentId: Number(item.id),
+        tmdbId: s?.tmdbId,
+      });
+    } else if (item.contentType === "CHANNEL") {
+      const ch = homeData?.favoriteChannels.find(
+        (c) => c.id === Number(item.id)
+      );
+      if (ch) {
+        nav.navigate({
+          name: "player",
+          contentType: "CHANNEL",
+          contentId: ch.id,
+          streamUrl: ch.streamUrl,
+          title: ch.name,
+          logoUrl: ch.logoUrl,
+        });
+      } else {
+        nav.navigate({ name: "live" });
+      }
+    } else if (item.contentType === "CATEGORY_MOVIE") {
+      nav.navigate({
+        name: "category",
+        categoryType: "movie",
+        categoryName: String(item.id),
+        title: item.title,
+      });
+    } else if (item.contentType === "CATEGORY_SERIES") {
+      nav.navigate({
+        name: "category",
+        categoryType: "series",
+        categoryName: String(item.id),
+        title: item.title,
+      });
+    } else if (item.contentType === "CATEGORY_LIVE") {
+      nav.navigate({
+        name: "category",
+        categoryType: "live",
+        categoryName: String(item.id),
+        title: item.title,
+      });
+    }
+  };
+
+  const handleContinueClick = (cw: ContinueWatchingItemData) => {
+    const wp = (homeData?.continueWatching ?? []).find(
+      (w) => w.id === cw.watchProgressId
+    );
+    if (!wp) return;
+    if (wp.contentType === "MOVIE") {
+      const m = movieMap.get(wp.contentId);
+      if (m) {
+        nav.navigate({
+          name: "player",
+          contentType: "MOVIE",
+          contentId: m.id,
+          streamUrl: m.streamUrl,
+          title: m.tmdbTitle || m.cleanName || m.name,
+          posterUrl: tmdbPoster(m.tmdbPosterPath) || m.logoUrl,
+          backdropUrl: tmdbBackdrop(m.tmdbBackdropPath),
+          tmdbId: m.tmdbId,
+          imdbId: m.tmdbImdbId,
+        });
+      } else {
+        nav.navigate({
+          name: "details",
+          contentType: "MOVIE",
+          contentId: wp.contentId,
+        });
+      }
+    } else {
+      nav.navigate({
+        name: "details",
+        contentType: "SERIES",
+        contentId: wp.seriesId ?? wp.contentId,
+      });
+    }
+  };
+
+  const handleToggleFavoriteHero = async (slide: HeroSlide) => {
+    if (slide.kind === "serieA") return;
+    if (slide.kind === "movie") {
+      const m = slide.movie;
+      await tauriApi.toggleFavorite(
+        "MOVIE",
+        m.id,
+        m.tmdbTitle || m.cleanName || m.name,
+        tmdbPoster(m.tmdbPosterPath) || m.logoUrl,
+        m.category
+      );
+    } else {
+      const s = slide.series;
+      await tauriApi.toggleFavorite(
+        "SERIES",
+        s.id,
+        s.tmdbName || s.name,
+        tmdbPoster(s.tmdbPosterPath) || s.logoUrl,
+        s.category
+      );
+    }
+    const favs = await tauriApi.getFavorites();
+    setFavorites(favs);
+  };
+
+  const handleToggleWatchedHero = async (slide: HeroSlide) => {
+    if (slide.kind === "serieA") return;
+    const isMovie = slide.kind === "movie";
+    const item = isMovie ? slide.movie : slide.series;
+    const contentType = isMovie ? "MOVIE" : "SERIES";
+    const key = `${contentType}_${item.id}`;
+    const nextWatched = !watchedKeys.has(key);
+    await tauriApi.markWatched(contentType, item.id, nextWatched);
+    const hist = await tauriApi.getHistory();
+    setHistory(hist);
+  };
+
+  const handleSaveGroup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const name = groupNameInput.trim();
+    if (!name) return;
+    if (editingGroup) {
+      await tauriApi.renameCustomGroup(editingGroup.id, name);
+    } else {
+      const created = await tauriApi.createCustomGroup(
+        name,
+        groupDescInput.trim() || undefined
+      );
+      setSelectedGroupId(created.id);
+    }
+    setGroupDialogOpen(false);
+    const updated = await tauriApi.getCustomGroups();
+    setGroups(updated);
+  };
+
+  const handleDeleteGroup = async (groupId: number) => {
+    await tauriApi.deleteCustomGroup(groupId);
+    const updated = await tauriApi.getCustomGroups();
+    setGroups(updated);
+    if (selectedGroupId === groupId) {
+      setSelectedGroupId(updated[0]?.id ?? null);
+    }
+  };
+
+  const handleAddHeroToGroup = async (groupId: number) => {
+    if (!addToListTarget || addToListTarget.kind === "serieA") return;
+    if (addToListTarget.kind === "movie") {
+      const m = addToListTarget.movie;
+      await tauriApi.addToCustomGroup(
+        groupId,
+        "MOVIE",
+        m.id,
+        m.tmdbTitle || m.cleanName || m.name,
+        m.category,
+        tmdbPoster(m.tmdbPosterPath) || m.logoUrl,
+        m.streamUrl
+      );
+    } else {
+      const s = addToListTarget.series;
+      await tauriApi.addToCustomGroup(
+        groupId,
+        "SERIES",
+        s.id,
+        s.tmdbName || s.name,
+        s.category,
+        tmdbPoster(s.tmdbPosterPath) || s.logoUrl,
+        null
+      );
+    }
+    if (selectedGroupId === groupId) {
+      const items = await tauriApi.getGroupItems(groupId);
+      setGroupItems(items);
+    }
+    setAddToListTarget(null);
+  };
+
+  // Filtered favorites
+  const filteredFavorites = useMemo(() => {
+    if (favFilter === "ALL") return favorites;
+    return favorites.filter((f) => f.contentType === favFilter);
+  }, [favorites, favFilter]);
+
+  return (
+    <div
+      style={{
+        position: "relative",
+        width: "100vw",
+        height: "100vh",
+        overflow: "hidden",
+        backgroundColor: "var(--surface-0)",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
+      <AuroraBackground />
+
+      <div style={{ position: "relative", zIndex: 45 }}>
+        <WindowTitleBar />
+      </div>
+
+      <div
+        style={{
+          position: "relative",
+          zIndex: 10,
+          flex: 1,
+          overflowY: "auto",
+          overflowX: "hidden",
+          paddingBottom: 48,
+        }}
+      >
+        <MiniTopBar
+          profileName={profile?.name ?? ""}
+          selectedTab={selectedTab}
+          onTabSelected={setSelectedTab}
+          nav={nav}
+        />
+
+        {loading ? (
+          <SkeletonLoader />
+        ) : (
+          <>
+            {/* HERO CAROUSEL for HOME / MOVIES / SERIES */}
+            {(selectedTab === "HOME" ||
+              selectedTab === "MOVIES" ||
+              selectedTab === "SERIES") && (
+              <HeroCarousel
+                slides={heroSlides}
+                favoriteKeys={favoriteKeys}
+                watchedKeys={watchedKeys}
+                progressMap={progressMap}
+                nav={nav}
+                onToggleFavorite={handleToggleFavoriteHero}
+                onToggleWatched={handleToggleWatchedHero}
+                onOpenListsDialog={(slide) => setAddToListTarget(slide)}
+              />
+            )}
+
+            {/* TAB: HOME */}
+            {selectedTab === "HOME" && (
+              <div>
+                <ContinueWatchingCarousel
+                  items={continueWatchingItems}
+                  onItemClick={handleContinueClick}
+                />
+
+                {(homeData?.recentMovies?.length ?? 0) > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "recent-movies",
+                      title: "Film recenti",
+                      items: (homeData?.recentMovies ?? []).map((m) =>
+                        movieToCard(m, favoriteKeys, watchedKeys)
+                      ),
+                      showSeeAll: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                    onSeeAllClick={() => nav.navigate({ name: "film" })}
+                  />
+                )}
+
+                {(homeData?.recentSeries?.length ?? 0) > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "recent-series",
+                      title: "Serie TV recenti",
+                      items: (homeData?.recentSeries ?? []).map((s) =>
+                        seriesToCard(s, favoriteKeys, watchedKeys)
+                      ),
+                      showSeeAll: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                    onSeeAllClick={() => nav.navigate({ name: "series" })}
+                  />
+                )}
+
+                {(homeData?.favoriteChannels?.length ?? 0) > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "fav-channels",
+                      title: "Canali preferiti",
+                      items: (homeData?.favoriteChannels ?? []).map((c) =>
+                        channelToCard(c, favoriteKeys)
+                      ),
+                      showSeeAll: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                    onSeeAllClick={() => nav.navigate({ name: "live" })}
+                  />
+                )}
+
+                {(homeData?.categoriesMovies?.length ?? 0) > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "cat-movies",
+                      title: "Categorie Film",
+                      items: (homeData?.categoriesMovies ?? []).map(
+                        categoryToCard
+                      ),
+                      showSeeAll: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                    onSeeAllClick={() =>
+                      nav.navigate({
+                        name: "allCategories",
+                        contentType: "movies",
+                      })
+                    }
+                  />
+                )}
+
+                {(homeData?.categoriesSeries?.length ?? 0) > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "cat-series",
+                      title: "Categorie Serie TV",
+                      items: (homeData?.categoriesSeries ?? []).map(
+                        categoryToCard
+                      ),
+                      showSeeAll: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                    onSeeAllClick={() =>
+                      nav.navigate({
+                        name: "allCategories",
+                        contentType: "series",
+                      })
+                    }
+                  />
+                )}
+              </div>
+            )}
+
+            {/* TAB: MOVIES */}
+            {selectedTab === "MOVIES" && (
+              <div>
+                {top10Movies.length > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "top10-movies",
+                      title: "Top 10 Film",
+                      items: top10Movies,
+                      isRanked: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                  />
+                )}
+
+                {(homeData?.recentMovies?.length ?? 0) > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "movies-recent",
+                      title: "Aggiunti di recente",
+                      items: (homeData?.recentMovies ?? []).map((m) =>
+                        movieToCard(m, favoriteKeys, watchedKeys)
+                      ),
+                      showSeeAll: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                    onSeeAllClick={() => nav.navigate({ name: "film" })}
+                  />
+                )}
+
+                {(homeData?.categoriesMovies?.length ?? 0) > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "movies-categories",
+                      title: "Esplora per categoria",
+                      items: (homeData?.categoriesMovies ?? []).map(
+                        categoryToCard
+                      ),
+                      showSeeAll: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                    onSeeAllClick={() =>
+                      nav.navigate({
+                        name: "allCategories",
+                        contentType: "movies",
+                      })
+                    }
+                  />
+                )}
+              </div>
+            )}
+
+            {/* TAB: SERIES */}
+            {selectedTab === "SERIES" && (
+              <div>
+                {top10Series.length > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "top10-series",
+                      title: "Top 10 Serie TV",
+                      items: top10Series,
+                      isRanked: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                  />
+                )}
+
+                {(homeData?.recentSeries?.length ?? 0) > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "series-recent",
+                      title: "Serie aggiunte di recente",
+                      items: (homeData?.recentSeries ?? []).map((s) =>
+                        seriesToCard(s, favoriteKeys, watchedKeys)
+                      ),
+                      showSeeAll: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                    onSeeAllClick={() => nav.navigate({ name: "series" })}
+                  />
+                )}
+
+                {(homeData?.categoriesSeries?.length ?? 0) > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "series-categories",
+                      title: "Esplora per categoria",
+                      items: (homeData?.categoriesSeries ?? []).map(
+                        categoryToCard
+                      ),
+                      showSeeAll: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                    onSeeAllClick={() =>
+                      nav.navigate({
+                        name: "allCategories",
+                        contentType: "series",
+                      })
+                    }
+                  />
+                )}
+              </div>
+            )}
+
+            {/* TAB: FAVORITES */}
+            {selectedTab === "FAVORITES" && (
+              <div style={{ padding: "20px 44px" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    flexWrap: "wrap",
+                    gap: 16,
+                    marginBottom: 24,
+                  }}
+                >
+                  <div>
+                    <h1
+                      style={{
+                        margin: 0,
+                        fontFamily: "var(--font-display)",
+                        fontSize: 28,
+                        fontWeight: 700,
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      Preferiti
+                    </h1>
+                    <p
+                      style={{
+                        margin: "4px 0 0",
+                        fontFamily: "var(--font-body)",
+                        fontSize: 13,
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      {filteredFavorites.length} elementi salvati
+                    </p>
+                  </div>
+
+                  <div style={{ display: "flex", gap: 8 }}>
+                    {(
+                      [
+                        { id: "ALL", label: "Tutti" },
+                        { id: "MOVIE", label: "Film" },
+                        { id: "SERIES", label: "Serie TV" },
+                        { id: "CHANNEL", label: "Canali" },
+                      ] as const
+                    ).map((f) => {
+                      const active = favFilter === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setFavFilter(f.id)}
+                          style={{
+                            padding: "8px 16px",
+                            borderRadius: 9999,
+                            border: active
+                              ? "1px solid var(--accent-light)"
+                              : "1px solid var(--surface-border)",
+                            background: active
+                              ? "rgba(var(--accent-rgb), 0.28)"
+                              : "var(--glass-fill)",
+                            color: active
+                              ? "var(--text-primary)"
+                              : "var(--text-secondary)",
+                            fontFamily: "var(--font-body)",
+                            fontSize: 13,
+                            fontWeight: active ? 700 : 500,
+                            cursor: "pointer",
+                          }}
+                        >
+                          {f.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {filteredFavorites.length === 0 ? (
+                  <GlassSurface
+                    style={{
+                      padding: 40,
+                      borderRadius: 18,
+                      textAlign: "center",
+                      color: "var(--text-secondary)",
+                      fontFamily: "var(--font-body)",
+                    }}
+                  >
+                    Nessun preferito in questa sezione.
+                  </GlassSurface>
+                ) : (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns:
+                        "repeat(auto-fill, minmax(145px, 1fr))",
+                      gap: 18,
+                    }}
+                  >
+                    {filteredFavorites.map((fav) => (
+                      <div key={fav.id} style={{ position: "relative" }}>
+                        <TvContentCard
+                          fillWidth
+                          item={{
+                            id: fav.contentId,
+                            title: fav.title,
+                            contentType: fav.contentType,
+                            posterUrl: fav.posterUrl,
+                            isFavorite: true,
+                          }}
+                          onClick={() => {
+                            if (
+                              fav.contentType === "MOVIE" ||
+                              fav.contentType === "SERIES"
+                            ) {
+                              nav.navigate({
+                                name: "details",
+                                contentType: fav.contentType,
+                                contentId: fav.contentId,
+                              });
+                            } else {
+                              nav.navigate({ name: "live" });
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          title="Rimuovi dai preferiti"
+                          onClick={async () => {
+                            await tauriApi.toggleFavorite(
+                              fav.contentType,
+                              fav.contentId,
+                              fav.title,
+                              fav.posterUrl,
+                              fav.category
+                            );
+                            const nextFavs = await tauriApi.getFavorites();
+                            setFavorites(nextFavs);
+                          }}
+                          style={{
+                            position: "absolute",
+                            top: 8,
+                            left: 8,
+                            width: 28,
+                            height: 28,
+                            borderRadius: "50%",
+                            border: "none",
+                            background: "rgba(4, 7, 12, 0.78)",
+                            color: "#E8112D",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <Heart size={14} fill="#E8112D" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* TAB: LISTS */}
+            {selectedTab === "LISTS" && (
+              <div style={{ padding: "20px 44px" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 16,
+                    marginBottom: 24,
+                  }}
+                >
+                  <div>
+                    <h1
+                      style={{
+                        margin: 0,
+                        fontFamily: "var(--font-display)",
+                        fontSize: 28,
+                        fontWeight: 700,
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      Le tue liste
+                    </h1>
+                    <p
+                      style={{
+                        margin: "4px 0 0",
+                        fontFamily: "var(--font-body)",
+                        fontSize: 13,
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      Crea raccolte personalizzate per organizzare film e serie
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingGroup(null);
+                      setGroupNameInput("");
+                      setGroupDescInput("");
+                      setGroupDialogOpen(true);
+                    }}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 8,
+                      padding: "10px 18px",
+                      borderRadius: 9999,
+                      border: "none",
+                      background: "var(--accent)",
+                      color: "#FFFFFF",
+                      fontFamily: "var(--font-body)",
+                      fontSize: 13,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Plus size={16} />
+                    <span>Nuova lista</span>
+                  </button>
+                </div>
+
+                {groups.length === 0 ? (
+                  <GlassSurface
+                    style={{
+                      padding: 40,
+                      borderRadius: 18,
+                      textAlign: "center",
+                      color: "var(--text-secondary)",
+                      fontFamily: "var(--font-body)",
+                    }}
+                  >
+                    Non hai ancora creato nessuna lista. Clicca su "Nuova lista" per iniziare.
+                  </GlassSurface>
+                ) : (
+                  <>
+                    {/* Group Pills */}
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: 10,
+                        marginBottom: 24,
+                      }}
+                    >
+                      {groups.map((g) => {
+                        const active = selectedGroupId === g.id;
+                        return (
+                          <div
+                            key={g.id}
+                            style={{
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: 4,
+                              padding: "4px 6px 4px 14px",
+                              borderRadius: 9999,
+                              border: active
+                                ? "1px solid var(--accent-light)"
+                                : "1px solid var(--surface-border)",
+                              background: active
+                                ? "rgba(var(--accent-rgb), 0.28)"
+                                : "var(--glass-fill)",
+                            }}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSelectedGroupId(g.id)}
+                              style={{
+                                border: "none",
+                                background: "transparent",
+                                color: "var(--text-primary)",
+                                fontFamily: "var(--font-body)",
+                                fontSize: 13,
+                                fontWeight: active ? 700 : 500,
+                                cursor: "pointer",
+                                padding: "4px 4px",
+                              }}
+                            >
+                              {g.name}
+                            </button>
+                            <button
+                              type="button"
+                              title="Rinomina"
+                              onClick={() => {
+                                setEditingGroup(g);
+                                setGroupNameInput(g.name);
+                                setGroupDescInput(g.description ?? "");
+                                setGroupDialogOpen(true);
+                              }}
+                              style={{
+                                width: 26,
+                                height: 26,
+                                borderRadius: "50%",
+                                border: "none",
+                                background: "transparent",
+                                color: "var(--text-secondary)",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                cursor: "pointer",
+                              }}
+                            >
+                              <Edit3 size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              title="Elimina lista"
+                              onClick={() => handleDeleteGroup(g.id)}
+                              style={{
+                                width: 26,
+                                height: 26,
+                                borderRadius: "50%",
+                                border: "none",
+                                background: "transparent",
+                                color: "var(--error)",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                cursor: "pointer",
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Items in selected group */}
+                    {groupItems.length === 0 ? (
+                      <GlassSurface
+                        style={{
+                          padding: 36,
+                          borderRadius: 16,
+                          textAlign: "center",
+                          color: "var(--text-secondary)",
+                          fontFamily: "var(--font-body)",
+                        }}
+                      >
+                        Lista vuota — aggiungi film o serie dalla loro scheda o dal banner in Home.
+                      </GlassSurface>
+                    ) : (
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns:
+                            "repeat(auto-fill, minmax(145px, 1fr))",
+                          gap: 18,
+                        }}
+                      >
+                        {groupItems.map((gi) => (
+                          <div key={gi.id} style={{ position: "relative" }}>
+                            <TvContentCard
+                              fillWidth
+                              item={{
+                                id: gi.contentId,
+                                title: gi.title,
+                                contentType: gi.contentType,
+                                posterUrl: gi.posterUrl,
+                                isWatched: gi.isWatched,
+                              }}
+                              onClick={() => {
+                                if (
+                                  gi.contentType === "MOVIE" ||
+                                  gi.contentType === "SERIES"
+                                ) {
+                                  nav.navigate({
+                                    name: "details",
+                                    contentType: gi.contentType,
+                                    contentId: gi.contentId,
+                                  });
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              title="Rimuovi dalla lista"
+                              onClick={async () => {
+                                await tauriApi.removeFromCustomGroup(
+                                  gi.groupId,
+                                  gi.contentType,
+                                  gi.contentId
+                                );
+                                const items = await tauriApi.getGroupItems(
+                                  gi.groupId
+                                );
+                                setGroupItems(items);
+                              }}
+                              style={{
+                                position: "absolute",
+                                top: 8,
+                                left: 8,
+                                width: 28,
+                                height: 28,
+                                borderRadius: "50%",
+                                border: "none",
+                                background: "rgba(4, 7, 12, 0.78)",
+                                color: "var(--error)",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: "center",
+                                cursor: "pointer",
+                              }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {/* TAB: HISTORY */}
+            {selectedTab === "HISTORY" && (
+              <div style={{ padding: "20px 44px" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 16,
+                    marginBottom: 24,
+                  }}
+                >
+                  <div>
+                    <h1
+                      style={{
+                        margin: 0,
+                        fontFamily: "var(--font-display)",
+                        fontSize: 28,
+                        fontWeight: 700,
+                        color: "var(--text-primary)",
+                      }}
+                    >
+                      Cronologia
+                    </h1>
+                    <p
+                      style={{
+                        margin: "4px 0 0",
+                        fontFamily: "var(--font-body)",
+                        fontSize: 13,
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      {history.length} contenuti guardati di recente
+                    </p>
+                  </div>
+
+                  {history.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await tauriApi.clearHistory();
+                        setHistory([]);
+                      }}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 8,
+                        padding: "9px 16px",
+                        borderRadius: 9999,
+                        border: "1px solid rgba(255, 107, 94, 0.45)",
+                        background: "rgba(255, 107, 94, 0.14)",
+                        color: "var(--error)",
+                        fontFamily: "var(--font-body)",
+                        fontSize: 13,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <Trash2 size={14} />
+                      <span>Cancella tutto</span>
+                    </button>
+                  )}
+                </div>
+
+                {history.length === 0 ? (
+                  <GlassSurface
+                    style={{
+                      padding: 40,
+                      borderRadius: 18,
+                      textAlign: "center",
+                      color: "var(--text-secondary)",
+                      fontFamily: "var(--font-body)",
+                    }}
+                  >
+                    La tua cronologia di visione e vuota.
+                  </GlassSurface>
+                ) : (
+                  <div
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 10,
+                    }}
+                  >
+                    {history.map((wp) => {
+                      const isMovie = wp.contentType === "MOVIE";
+                      const movie = isMovie
+                        ? movieMap.get(wp.contentId)
+                        : undefined;
+                      const series = !isMovie
+                        ? seriesMap.get(wp.seriesId ?? wp.contentId)
+                        : undefined;
+                      const title = movie
+                        ? movie.tmdbTitle || movie.cleanName || movie.name
+                        : series
+                          ? series.tmdbName || series.name
+                          : `Contenuto #${wp.contentId}`;
+                      const poster = movie
+                        ? tmdbPoster(movie.tmdbPosterPath) || movie.logoUrl
+                        : series
+                          ? tmdbPoster(series.tmdbPosterPath) || series.logoUrl
+                          : null;
+                      const pct =
+                        wp.duration > 0
+                          ? Math.min(
+                              100,
+                              Math.round((wp.position / wp.duration) * 100)
+                            )
+                          : wp.isCompleted
+                            ? 100
+                            : 0;
+
+                      return (
+                        <GlassSurface
+                          key={wp.id}
+                          style={{
+                            padding: "12px 16px",
+                            borderRadius: 14,
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 16,
+                            background: "rgba(12, 26, 40, 0.65)",
+                          }}
+                        >
+                          <div
+                            onClick={() => {
+                              if (isMovie) {
+                                nav.navigate({
+                                  name: "details",
+                                  contentType: "MOVIE",
+                                  contentId: wp.contentId,
+                                });
+                              } else {
+                                nav.navigate({
+                                  name: "details",
+                                  contentType: "SERIES",
+                                  contentId: wp.seriesId ?? wp.contentId,
+                                });
+                              }
+                            }}
+                            style={{
+                              width: 48,
+                              height: 68,
+                              borderRadius: 8,
+                              overflow: "hidden",
+                              background: "var(--surface-2)",
+                              flexShrink: 0,
+                              cursor: "pointer",
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                            }}
+                          >
+                            {poster ? (
+                              <img
+                                src={poster}
+                                alt={title}
+                                draggable={false}
+                                style={{
+                                  width: "100%",
+                                  height: "100%",
+                                  objectFit: "cover",
+                                }}
+                              />
+                            ) : (
+                              <Film size={20} color="var(--text-tertiary)" />
+                            )}
+                          </div>
+
+                          <div
+                            onClick={() => {
+                              nav.navigate({
+                                name: "details",
+                                contentType: isMovie ? "MOVIE" : "SERIES",
+                                contentId: isMovie
+                                  ? wp.contentId
+                                  : wp.seriesId ?? wp.contentId,
+                              });
+                            }}
+                            style={{ flex: 1, minWidth: 0, cursor: "pointer" }}
+                          >
+                            <div
+                              style={{
+                                fontFamily: "var(--font-display)",
+                                fontSize: 15,
+                                fontWeight: 600,
+                                color: "var(--text-primary)",
+                                whiteSpace: "nowrap",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                              }}
+                            >
+                              {title}
+                            </div>
+                            <div
+                              style={{
+                                marginTop: 4,
+                                fontFamily: "var(--font-body)",
+                                fontSize: 12,
+                                color: "var(--text-secondary)",
+                              }}
+                            >
+                              {isMovie ? "Film" : "Serie TV"}
+                              {wp.season != null && wp.episode != null
+                                ? ` • S${wp.season} E${wp.episode}`
+                                : ""}
+                              {" • "}
+                              {wp.isCompleted ? "Completato" : `${pct}%`}
+                            </div>
+
+                            <div
+                              style={{
+                                marginTop: 8,
+                                width: "100%",
+                                maxWidth: 320,
+                                height: 4,
+                                borderRadius: 9999,
+                                background: "rgba(255, 255, 255, 0.10)",
+                                overflow: "hidden",
+                              }}
+                            >
+                              <div
+                                style={{
+                                  width: `${pct}%`,
+                                  height: "100%",
+                                  background: wp.isCompleted
+                                    ? "var(--success)"
+                                    : "var(--accent)",
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            title="Rimuovi dalla cronologia"
+                            onClick={async () => {
+                              await tauriApi.deleteHistoryItems([wp.id]);
+                              setHistory((prev) =>
+                                prev.filter((item) => item.id !== wp.id)
+                              );
+                            }}
+                            style={{
+                              width: 34,
+                              height: 34,
+                              borderRadius: "50%",
+                              border: "none",
+                              background: "rgba(255, 255, 255, 0.06)",
+                              color: "var(--text-secondary)",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              cursor: "pointer",
+                            }}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </GlassSurface>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Create / Rename CustomGroup Dialog */}
+      <GlassDialog
+        open={groupDialogOpen}
+        onDismissRequest={() => setGroupDialogOpen(false)}
+        maxWidth={420}
+      >
+        <form onSubmit={handleSaveGroup}>
+          <h2
+            style={{
+              margin: "0 0 16px",
+              fontFamily: "var(--font-display)",
+              fontSize: 20,
+              fontWeight: 700,
+              color: "var(--text-primary)",
+            }}
+          >
+            {editingGroup ? "Rinomina lista" : "Nuova lista"}
+          </h2>
+
+          <label
+            style={{
+              display: "block",
+              marginBottom: 6,
+              fontFamily: "var(--font-body)",
+              fontSize: 12,
+              fontWeight: 600,
+              color: "var(--text-secondary)",
+            }}
+          >
+            Nome lista
+          </label>
+          <input
+            type="text"
+            value={groupNameInput}
+            onChange={(e) => setGroupNameInput(e.target.value)}
+            placeholder="Es. Da vedere nel weekend"
+            autoFocus
+            style={{
+              width: "100%",
+              padding: "11px 14px",
+              borderRadius: 10,
+              border: "1px solid var(--surface-border-strong)",
+              background: "rgba(4, 7, 12, 0.65)",
+              color: "var(--text-primary)",
+              fontFamily: "var(--font-body)",
+              fontSize: 14,
+              outline: "none",
+              boxSizing: "border-box",
+            }}
+          />
+
+          {!editingGroup && (
+            <div style={{ marginTop: 14 }}>
+              <label
+                style={{
+                  display: "block",
+                  marginBottom: 6,
+                  fontFamily: "var(--font-body)",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  color: "var(--text-secondary)",
+                }}
+              >
+                Descrizione (opzionale)
+              </label>
+              <input
+                type="text"
+                value={groupDescInput}
+                onChange={(e) => setGroupDescInput(e.target.value)}
+                placeholder="Note sulla raccolta"
+                style={{
+                  width: "100%",
+                  padding: "11px 14px",
+                  borderRadius: 10,
+                  border: "1px solid var(--surface-border-strong)",
+                  background: "rgba(4, 7, 12, 0.65)",
+                  color: "var(--text-primary)",
+                  fontFamily: "var(--font-body)",
+                  fontSize: 14,
+                  outline: "none",
+                  boxSizing: "border-box",
+                }}
+              />
+            </div>
+          )}
+
+          <div
+            style={{
+              marginTop: 22,
+              display: "flex",
+              justifyContent: "flex-end",
+              gap: 10,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => setGroupDialogOpen(false)}
+              style={{
+                padding: "9px 16px",
+                borderRadius: 9999,
+                border: "1px solid var(--surface-border)",
+                background: "transparent",
+                color: "var(--text-secondary)",
+                fontFamily: "var(--font-body)",
+                fontSize: 13,
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Annulla
+            </button>
+            <button
+              type="submit"
+              style={{
+                padding: "9px 20px",
+                borderRadius: 9999,
+                border: "none",
+                background: "var(--accent)",
+                color: "#FFFFFF",
+                fontFamily: "var(--font-body)",
+                fontSize: 13,
+                fontWeight: 700,
+                cursor: "pointer",
+              }}
+            >
+              Salva
+            </button>
+          </div>
+        </form>
+      </GlassDialog>
+
+      {/* Add-to-List Dialog from Hero */}
+      <GlassDialog
+        open={addToListTarget !== null}
+        onDismissRequest={() => setAddToListTarget(null)}
+        maxWidth={400}
+      >
+        <h2
+          style={{
+            margin: "0 0 14px",
+            fontFamily: "var(--font-display)",
+            fontSize: 19,
+            fontWeight: 700,
+            color: "var(--text-primary)",
+          }}
+        >
+          Aggiungi a una lista
+        </h2>
+        {groups.length === 0 ? (
+          <div
+            style={{
+              fontFamily: "var(--font-body)",
+              fontSize: 13,
+              color: "var(--text-secondary)",
+              marginBottom: 16,
+            }}
+          >
+            Nessuna lista presente. Creane una dalla scheda Liste.
+          </div>
+        ) : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            {groups.map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => handleAddHeroToGroup(g.id)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  padding: "11px 14px",
+                  borderRadius: 12,
+                  border: "1px solid var(--surface-border)",
+                  background: "rgba(255, 255, 255, 0.05)",
+                  color: "var(--text-primary)",
+                  fontFamily: "var(--font-body)",
+                  fontSize: 14,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 8,
+                  }}
+                >
+                  <Bookmark size={15} color="var(--accent-light)" />
+                  <span>{g.name}</span>
+                </span>
+                <Check size={15} color="var(--text-tertiary)" />
+              </button>
+            ))}
+          </div>
+        )}
+        <div
+          style={{
+            marginTop: 18,
+            display: "flex",
+            justifyContent: "flex-end",
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setAddToListTarget(null)}
+            style={{
+              padding: "8px 16px",
+              borderRadius: 9999,
+              border: "1px solid var(--surface-border)",
+              background: "transparent",
+              color: "var(--text-secondary)",
+              fontFamily: "var(--font-body)",
+              fontSize: 13,
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Chiudi
+          </button>
+        </div>
+      </GlassDialog>
+    </div>
+  );
+};
+
+export default MainScreen;

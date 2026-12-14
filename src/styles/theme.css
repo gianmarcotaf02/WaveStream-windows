@@ -1,0 +1,428 @@
+/* ==========================================================================
+   WaveStream Windows — Aurora + Liquid Glass Design System
+   ========================================================================== */
+
+@font-face {
+  font-family: 'Sora';
+  src: url('/fonts/sora_500.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Sora';
+  src: url('/fonts/sora_600.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Sora';
+  src: url('/fonts/sora_700.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Sora';
+  src: url('/fonts/sora_800.ttf') format('truetype');
+  font-weight: 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Manrope';
+  src: url('/fonts/manrope_400.ttf') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Manrope';
+  src: url('/fonts/manrope_500.ttf') format('truetype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Manrope';
+  src: url('/fonts/manrope_600.ttf') format('truetype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Manrope';
+  src: url('/fonts/manrope_700.ttf') format('truetype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Fonts */
+  --font-display: 'Sora', system-ui, -apple-system, sans-serif;
+  --font-body: 'Manrope', system-ui, -apple-system, sans-serif;
+
+  /* Abyss Surface Scale (Surface 0 -> 4) */
+  --surface-0: #04070C;
+  --surface-1: #08111A;
+  --surface-2: #0C1A28;
+  --surface-3: #12263A;
+  --surface-4: #19304A;
+  --surface-dark: #050A12;
+  --surface-elevated: #0F1E2E;
+
+  /* Current Ambient Gradient */
+  --gradient-top: #0C3348;
+  --gradient-middle: #06101C;
+  --gradient-bottom: #02050A;
+
+  /* Text Hierarchy */
+  --text-primary: #F4F8FC;
+  --text-secondary: #9DB4C9;
+  --text-tertiary: #7E93A9;
+  --text-hint: #46586B;
+  --text-disabled: #2A3846;
+
+  /* Borders */
+  --surface-border: rgba(230, 245, 255, 0.12);
+  --surface-border-strong: rgba(233, 246, 255, 0.18);
+
+  /* Semantic & Ratings */
+  --live-red: #E8112D;
+  --rating-imdb: #F5C518;
+  --rating-tmdb: #01D277;
+  --rating-metacritic: #66CC33;
+
+  --error: #FF6B5E;
+  --success: #4CE0A8;
+  --warning: #FFB74D;
+  --info: #58A6FF;
+
+  --accent-gold: #E8C49A;
+  --accent-gold-light: #F3DCC0;
+
+  /* Liquid Glass Tokens */
+  --glass-blur: 18px;
+  --glass-fill: rgba(255, 255, 255, 0.12);
+  --glass-fill-strong: rgba(255, 255, 255, 0.18);
+  --glass-fill-dark: rgba(16, 20, 24, 0.25);
+  --glass-fill-darker: rgba(10, 18, 25, 0.55);
+  --glass-fill-opaque: rgba(12, 26, 40, 0.92);
+  --glass-fill-focused: rgba(255, 255, 255, 0.17);
+
+  /* Rail */
+  --rail-bg: rgba(4, 9, 14, 0.60);
+  --rail-bg-expanded: rgba(9, 17, 26, 0.90);
+
+  /* Radii & Spacing */
+  --radius-sm: 8px;
+  --radius-md: 16px;
+  --radius-lg: 28px;
+  --card-radius: 12px;
+  --poster-width: 122px;
+  --poster-height: 183px;
+  --landscape-width: 220px;
+
+  /* Dynamic Accent (default: violet) */
+  --accent: #8B5CF6;
+  --accent-light: #A78BFA;
+  --accent-dark: #7C3AED;
+  --accent-rgb: 139, 92, 246;
+}
+
+/* 6 AccentColor Presets via data-accent on <html> */
+:root[data-accent="violet"] {
+  --accent: #8B5CF6;
+  --accent-light: #A78BFA;
+  --accent-dark: #7C3AED;
+  --accent-rgb: 139, 92, 246;
+}
+
+:root[data-accent="lagoon"] {
+  --accent: #23E0C4;
+  --accent-light: #6FF2DF;
+  --accent-dark: #0BAE97;
+  --accent-rgb: 35, 224, 196;
+}
+
+:root[data-accent="tide"],
+:root[data-accent="blue"] {
+  --accent: #2E9BFF;
+  --accent-light: #6FC4FF;
+  --accent-dark: #1E6FD0;
+  --accent-rgb: 46, 155, 255;
+}
+
+:root[data-accent="ember"],
+:root[data-accent="red"] {
+  --accent: #FF4D3A;
+  --accent-light: #FF8A7A;
+  --accent-dark: #D93A28;
+  --accent-rgb: 255, 77, 58;
+}
+
+:root[data-accent="glacier"],
+:root[data-accent="green"] {
+  --accent: #5AD1FF;
+  --accent-light: #9BE4FF;
+  --accent-dark: #2F9FD0;
+  --accent-rgb: 90, 209, 255;
+}
+
+:root[data-accent="fuchsia"] {
+  --accent: #FF2D92;
+  --accent-light: #FF6BB3;
+  --accent-dark: #CC005F;
+  --accent-rgb: 255, 45, 146;
+}
+
+/* Base Reset */
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background-color: var(--surface-0);
+  color: var(--text-primary);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+  user-select: none;
+}
+
+h1, h2, h3, h4, h5, h6,
+.font-display {
+  font-family: var(--font-display);
+}
+
+::selection {
+  background: rgba(var(--accent-rgb), 0.35);
+  color: var(--text-primary);
+}
+
+/* Subtle Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(230, 245, 255, 0.16);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(var(--accent-rgb), 0.55);
+}
+
+/* ==========================================================================
+   Liquid Glass Surfaces
+   ========================================================================== */
+
+.glass-surface,
+.glass-card,
+.glass-dialog,
+.glass-dropdown {
+  position: relative;
+  backdrop-filter: blur(var(--glass-blur));
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+}
+
+.glass-surface {
+  background: var(--glass-fill);
+  border-radius: var(--radius-md);
+}
+
+.glass-card {
+  background: var(--glass-fill);
+  border-radius: var(--radius-md);
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              background-color 220ms ease,
+              box-shadow 220ms ease;
+}
+
+.glass-dialog {
+  background: var(--glass-fill-opaque);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+}
+
+.glass-dropdown {
+  background: var(--glass-fill-opaque);
+  border-radius: 14px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+}
+
+/* Gradient Border Mask (white 30% -> white 5%) */
+.glass-surface::before,
+.glass-card::before,
+.glass-dialog::before,
+.glass-dropdown::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.30) 0%,
+    rgba(255, 255, 255, 0.05) 100%
+  );
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+
+.glass-accent-border::before {
+  padding: 1.5px;
+  background: linear-gradient(
+    135deg,
+    rgba(var(--accent-rgb), 0.55) 0%,
+    rgba(255, 255, 255, 0.10) 100%
+  );
+}
+
+/* ==========================================================================
+   Aurora Focus System (TV-style 3-layer glow + ring + scale)
+   ========================================================================== */
+
+.tv-focus {
+  position: relative;
+  outline: none;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 220ms ease,
+              border-color 220ms ease;
+  will-change: transform;
+}
+
+.tv-focus:hover,
+.tv-focus:focus-visible,
+body.keyboard-nav .tv-focus:focus {
+  transform: scale(1.08);
+  z-index: 4;
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 0 5px rgba(var(--accent-rgb), 0.20),
+    0 0 0 9px rgba(var(--accent-rgb), 0.13),
+    0 0 0 14px rgba(var(--accent-rgb), 0.07);
+}
+
+.tv-focus:active {
+  transform: scale(0.98);
+}
+
+.tv-focus-pill {
+  position: relative;
+  outline: none;
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 200ms ease,
+              background-color 200ms ease;
+  will-change: transform;
+}
+
+.tv-focus-pill:hover,
+.tv-focus-pill:focus-visible,
+body.keyboard-nav .tv-focus-pill:focus {
+  transform: scale(1.04);
+  z-index: 4;
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 0 0 5px rgba(var(--accent-rgb), 0.18),
+    0 0 14px rgba(var(--accent-rgb), 0.24);
+}
+
+.tv-focus-pill:active {
+  transform: scale(0.98);
+}
+
+/* ==========================================================================
+   Keyframes & Animations
+   ========================================================================== */
+
+@keyframes kenBurns {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.08) translate3d(-1.5%, -1%, 0);
+  }
+  100% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes auroraDrift1 {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(180px, 90px, 0);
+  }
+}
+
+@keyframes auroraDrift2 {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-160px, -110px, 0);
+  }
+}
+
+@keyframes cascadeIn {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.animate-cascade-in {
+  animation: cascadeIn 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.skeleton-shimmer {
+  background: linear-gradient(
+    90deg,
+    var(--surface-2) 0%,
+    var(--surface-3) 50%,
+    var(--surface-2) 100%
+  );
+  background-size: 200% 100%;
+  animation: shimmer 1.5s linear infinite;
+}
