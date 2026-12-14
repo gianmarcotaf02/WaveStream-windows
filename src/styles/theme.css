@@ -490,9 +490,73 @@ body.keyboard-nav textarea:focus {
   animation: triviaExit 600ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+@keyframes heroSlideInFromRight {
+  0% {
+    opacity: 0;
+    transform: translate3d(64px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes heroSlideInFromLeft {
+  0% {
+    opacity: 0;
+    transform: translate3d(-64px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes heroSlideOutToLeft {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-48px, 0, 0);
+  }
+}
+
+@keyframes heroSlideOutToRight {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(48px, 0, 0);
+  }
+}
+
+.hero-enter-next {
+  animation: heroSlideInFromRight 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.hero-enter-prev {
+  animation: heroSlideInFromLeft 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.hero-exit-next {
+  animation: heroSlideOutToLeft 240ms ease-out both;
+}
+
+.hero-exit-prev {
+  animation: heroSlideOutToRight 240ms ease-out both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .trivia-card-enter,
-  .trivia-card-exit {
+  .trivia-card-exit,
+  .hero-enter-next,
+  .hero-enter-prev,
+  .hero-exit-next,
+  .hero-exit-prev {
     animation: none;
   }
 }
