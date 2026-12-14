@@ -128,6 +128,10 @@ export default function App() {
     const bg = isVideoSurfaceRoute ? "transparent" : "var(--surface-0)";
     document.documentElement.style.background = bg;
     document.body.style.background = bg;
+    const rootEl = document.getElementById("root");
+    if (rootEl) {
+      rootEl.style.background = bg;
+    }
   }, [isVideoSurfaceRoute]);
 
   const navigate = useCallback((route: Route) => {

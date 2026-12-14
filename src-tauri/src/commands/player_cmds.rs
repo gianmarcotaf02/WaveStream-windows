@@ -9,7 +9,10 @@ use crate::db::models::{ContentType, MediaSegment, SegmentSource, SegmentType};
 use crate::db::now_millis;
 use crate::enrichment::introdb::SegmentType as IntroSegmentType;
 use crate::player::hwnd::{ChildVideoHwnd, VideoLayoutMode, VideoRect};
-use crate::player::mpv::{MpvEngine, PlayerSnapshot, SleepTimerState};
+use crate::player::mpv::{
+    MediaTrack, MpvEngine, PlayerSnapshot, SleepTimerState, MPV_END_FILE_REASON_ERROR,
+    MPV_EVENT_END_FILE, MPV_EVENT_FILE_LOADED, MPV_EVENT_PLAYBACK_RESTART,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -30,13 +33,49 @@ pub struct MultiscreenSlotInput {
     pub is_live: Option<bool>,
 }
 
-fn main_window_hwnd(app: &AppHandle) -> Result<(isize, i32, i32), String> {
+fn main_window_hwnd(app: &AppHandle) -> Result<(isize, i32, i32, f64), String> {
     let win = app
         .get_webview_window("main")
         .ok_or_else(|| "Finestra principale non trovata".to_string())?;
     let hwnd = win.hwnd().map_err(|e| e.to_string())?;
     let size = win.inner_size().map_err(|e| e.to_string())?;
-    Ok((hwnd.0 as isize, size.width as i32, size.height as i32))
+    let scale = win.scale_factor().unwrap_or(1.0);
+    Ok((hwnd.0 as isize, size.width as i32, size.height as i32, scale))
+}
+
+async fn create_hwnd_on_main(
+    app: &AppHandle,
+    parent_hwnd: isize,
+    rect: VideoRect,
+) -> Result<ChildVideoHwnd, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let res = ChildVideoHwnd::create(parent_hwnd, rect).map_err(|e| e.to_string());
+        let _ = tx.send(res);
+    })
+    .map_err(|e| e.to_string())?;
+    rx.await.map_err(|e| e.to_string())?
+}
+
+fn set_bounds_on_main(app: &AppHandle, raw_hwnd: isize, rect: VideoRect, visible: Option<bool>) {
+    let _ = app.run_on_main_thread(move || {
+        if let Some(vis) = visible {
+            ChildVideoHwnd::set_visible_raw(raw_hwnd, vis);
+        }
+        ChildVideoHwnd::set_bounds_raw(raw_hwnd, rect);
+    });
+}
+
+async fn drop_slot_blocking(slot: Option<PlayerSlot>) {
+    if let Some(s) = slot {
+        let _ = tokio::task::spawn_blocking(move || drop(s)).await;
+    }
+}
+
+async fn drop_slots_blocking(slots: Vec<PlayerSlot>) {
+    if !slots.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || drop(slots)).await;
+    }
 }
 
 fn spawn_player_state_loop(app: AppHandle) {
@@ -50,9 +89,12 @@ fn spawn_player_state_loop(app: AppHandle) {
     }
 
     tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(500));
+        let mut interval = tokio::time::interval(Duration::from_millis(250));
+        let mut tick_count: u64 = 0;
+        let mut cached_tracks: Vec<MediaTrack> = Vec::new();
         loop {
             interval.tick().await;
+            tick_count = tick_count.wrapping_add(1);
             let state = app.state::<AppState>();
             if !state.main_player_poll_active.load(Ordering::SeqCst) {
                 break;
@@ -70,16 +112,30 @@ fn spawn_player_state_loop(app: AppHandle) {
             let event = {
                 let mut guard = state.main_player.lock().await;
                 if let Some(slot) = guard.as_mut() {
-                    let _ = slot.engine.poll_event(0.0);
+                    let mut tracks_dirty = false;
+                    while let Some((ev, reason)) = slot.engine.poll_event_detail(0.0) {
+                        if ev == 0 {
+                            break;
+                        }
+                        if ev == MPV_EVENT_FILE_LOADED || ev == MPV_EVENT_PLAYBACK_RESTART {
+                            slot.engine.mark_ready();
+                            tracks_dirty = true;
+                        } else if ev == MPV_EVENT_END_FILE && reason == MPV_END_FILE_REASON_ERROR {
+                            slot.engine.handle_stream_error();
+                        }
+                    }
                     let snapshot = slot.engine.snapshot();
-                    let tracks = slot.engine.get_tracks();
+                    slot.engine.check_watchdog(&snapshot);
+                    if tracks_dirty || cached_tracks.is_empty() || tick_count % 4 == 0 {
+                        cached_tracks = slot.engine.get_tracks();
+                    }
                     Some(PlayerStateEvent {
                         active: true,
                         title: slot.title.clone(),
                         url: slot.url.clone(),
                         is_live: slot.is_live,
                         snapshot,
-                        tracks,
+                        tracks: cached_tracks.clone(),
                     })
                 } else {
                     None
@@ -114,32 +170,87 @@ pub async fn player_open(
     season_number: Option<i32>,
     episode_number: Option<i32>,
 ) -> Result<PlayerSnapshot, String> {
-    let (parent_hwnd, w, h) = main_window_hwnd(&app)?;
+    let (parent_hwnd, w, h, _) = main_window_hwnd(&app)?;
     let rect = layout
         .unwrap_or(VideoLayoutMode::Fullscreen)
         .compute_rect(w, h);
-
-    // Close existing main player before opening a new one
-    {
-        let mut guard = state.main_player.lock().await;
-        *guard = None;
-    }
-
-    let hwnd = ChildVideoHwnd::create(parent_hwnd, rect).map_err(|e| e.to_string())?;
-    let mut engine = MpvEngine::create(Some(hwnd.as_isize()), is_live).map_err(|e| e.to_string())?;
     let vol = state.prefs.snapshot().player_volume_level as i64;
-    let _ = engine.set_volume(vol);
-    engine.load_url(&url).map_err(|e| e.to_string())?;
-    if let Some(pos) = start_position_sec.filter(|&p| p > 1.0 && !is_live) {
-        let _ = engine.seek_absolute(pos);
+
+    // Reuse warm engine & HWND when already active for instant zapping
+    let existing_slot = {
+        let mut guard = state.main_player.lock().await;
+        guard.take()
+    };
+
+    if let Some(mut slot) = existing_slot {
+        set_bounds_on_main(&app, slot.hwnd.as_isize(), rect, Some(true));
+        let url_for_load = url.clone();
+        let reuse_res = tokio::task::spawn_blocking(move || -> Result<(PlayerSlot, PlayerSnapshot), (PlayerSlot, String)> {
+            slot.engine.reconfigure_mode(is_live);
+            let _ = slot.engine.set_volume(vol);
+            if let Err(err) = slot.engine.load_url_with_start(&url_for_load, start_position_sec) {
+                return Err((slot, err.to_string()));
+            }
+            let _ = slot.engine.play();
+            let snapshot = slot.engine.snapshot();
+            Ok((slot, snapshot))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        match reuse_res {
+            Ok((mut reused_slot, snapshot)) => {
+                reused_slot.url = url;
+                reused_slot.title = title;
+                reused_slot.is_live = is_live;
+                reused_slot.content_type = content_type;
+                reused_slot.content_id = content_id;
+                reused_slot.series_id = series_id;
+                reused_slot.season_number = season_number;
+                reused_slot.episode_number = episode_number;
+
+                let mut guard = state.main_player.lock().await;
+                *guard = Some(reused_slot);
+                drop(guard);
+                spawn_player_state_loop(app);
+                return Ok(snapshot);
+            }
+            Err((failed_slot, err)) => {
+                log::warn!("Warm player reuse failed ({err}); recreating engine");
+                drop_slot_blocking(Some(failed_slot)).await;
+            }
+        }
     }
 
-    let snapshot = engine.snapshot();
+    let hwnd = create_hwnd_on_main(&app, parent_hwnd, rect).await?;
+    let wid = hwnd.as_isize();
+    let url_for_init = url.clone();
+
+    let init_res = tokio::task::spawn_blocking(move || -> Result<(MpvEngine, PlayerSnapshot), String> {
+        let mut engine = MpvEngine::create(Some(wid), is_live).map_err(|e| e.to_string())?;
+        let _ = engine.set_volume(vol);
+        engine
+            .load_url_with_start(&url_for_init, start_position_sec)
+            .map_err(|e| e.to_string())?;
+        let snapshot = engine.snapshot();
+        Ok((engine, snapshot))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let (engine, snapshot) = match init_res {
+        Ok(res) => res,
+        Err(err) => {
+            drop(hwnd);
+            return Err(err);
+        }
+    };
+
     {
         let mut guard = state.main_player.lock().await;
         *guard = Some(PlayerSlot {
-            hwnd,
             engine,
+            hwnd,
             url,
             title,
             is_live,
@@ -161,25 +272,26 @@ pub async fn player_set_bounds(
     state: State<'_, AppState>,
     bounds: PlayerBoundsInput,
 ) -> Result<(), String> {
-    let guard = state.main_player.lock().await;
-    let Some(slot) = guard.as_ref() else {
-        return Ok(());
+    let raw_hwnd = {
+        let guard = state.main_player.lock().await;
+        let Some(slot) = guard.as_ref() else {
+            return Ok(());
+        };
+        slot.hwnd.as_isize()
     };
-    if let Some(visible) = bounds.visible {
-        slot.hwnd.set_visible(visible);
-    }
-    if let Some(mode) = bounds.layout {
-        let (_, w, h) = main_window_hwnd(&app).unwrap_or((0, bounds.width, bounds.height));
-        slot.hwnd
-            .apply_layout(mode, w.max(bounds.width), h.max(bounds.height));
+
+    let (_, win_w, win_h, scale) = main_window_hwnd(&app).unwrap_or((0, bounds.width, bounds.height, 1.0));
+    let rect = if let Some(mode) = bounds.layout {
+        mode.compute_rect(win_w.max(1), win_h.max(1))
     } else {
-        slot.hwnd.set_bounds(VideoRect {
-            x: bounds.x.unwrap_or(0),
-            y: bounds.y.unwrap_or(0),
-            width: bounds.width.max(1),
-            height: bounds.height.max(1),
-        });
-    }
+        VideoRect {
+            x: ((bounds.x.unwrap_or(0) as f64) * scale).round() as i32,
+            y: ((bounds.y.unwrap_or(0) as f64) * scale).round() as i32,
+            width: ((bounds.width as f64) * scale).round().max(1.0) as i32,
+            height: ((bounds.height as f64) * scale).round().max(1.0) as i32,
+        }
+    };
+    set_bounds_on_main(&app, raw_hwnd, rect, bounds.visible);
     Ok(())
 }
 
@@ -267,10 +379,11 @@ pub async fn player_close(
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     state.main_player_poll_active.store(false, Ordering::SeqCst);
-    {
+    let old_slot = {
         let mut guard = state.main_player.lock().await;
-        *guard = None;
-    }
+        guard.take()
+    };
+    drop_slot_blocking(old_slot).await;
     let _ = app.emit(
         "player-state",
         PlayerStateEvent {
@@ -302,18 +415,17 @@ pub async fn multiscreen_open(
     state: State<'_, AppState>,
     slots: Vec<MultiscreenSlotInput>,
 ) -> Result<(), String> {
-    let (parent_hwnd, w, h) = main_window_hwnd(&app)?;
+    let (parent_hwnd, w, h, _) = main_window_hwnd(&app)?;
     let count = slots.len().min(3) as u8;
     if count == 0 {
         return Err("Almeno uno stream richiesto per Multiscreen".to_string());
     }
 
-    {
+    let old_slots: Vec<PlayerSlot> = {
         let mut guard = state.multiscreen_slots.lock().await;
-        for s in guard.iter_mut() {
-            *s = None;
-        }
-    }
+        guard.iter_mut().filter_map(|s| s.take()).collect()
+    };
+    drop_slots_blocking(old_slots).await;
 
     let vol = state.prefs.snapshot().player_volume_level as i64;
     let audio_slot = *state.multiscreen_audio_slot.lock().await;
@@ -325,16 +437,32 @@ pub async fn multiscreen_open(
             total_slots: count,
         };
         let rect = mode.compute_rect(w, h);
-        let hwnd = ChildVideoHwnd::create(parent_hwnd, rect).map_err(|e| e.to_string())?;
+        let hwnd = create_hwnd_on_main(&app, parent_hwnd, rect).await?;
+        let wid = hwnd.as_isize();
         let is_live = input.is_live.unwrap_or(true);
-        let mut engine =
-            MpvEngine::create(Some(hwnd.as_isize()), is_live).map_err(|e| e.to_string())?;
-        let _ = engine.set_volume(if idx == audio_slot { vol } else { 0 });
-        engine.load_url(&input.url).map_err(|e| e.to_string())?;
+        let target_vol = if idx == audio_slot { vol } else { 0 };
+        let url_for_init = input.url.clone();
+
+        let engine_res = tokio::task::spawn_blocking(move || -> Result<MpvEngine, String> {
+            let mut engine = MpvEngine::create(Some(wid), is_live).map_err(|e| e.to_string())?;
+            let _ = engine.set_volume(target_vol);
+            engine.load_url(&url_for_init).map_err(|e| e.to_string())?;
+            Ok(engine)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        let engine = match engine_res {
+            Ok(e) => e,
+            Err(err) => {
+                drop(hwnd);
+                return Err(err);
+            }
+        };
 
         new_slots[idx] = Some(PlayerSlot {
-            hwnd,
             engine,
+            hwnd,
             url: input.url,
             title: input.title,
             is_live,
@@ -358,23 +486,26 @@ pub async fn multiscreen_set_bounds(
     width: Option<i32>,
     height: Option<i32>,
 ) -> Result<(), String> {
-    let (_, win_w, win_h) = main_window_hwnd(&app).unwrap_or((0, 1280, 720));
+    let (_, win_w, win_h, _) = main_window_hwnd(&app).unwrap_or((0, 1280, 720, 1.0));
     let w = width.unwrap_or(win_w);
     let h = height.unwrap_or(win_h);
 
-    let guard = state.multiscreen_slots.lock().await;
-    let total = guard.iter().filter(|s| s.is_some()).count() as u8;
-    for (idx, slot_opt) in guard.iter().enumerate() {
-        if let Some(slot) = slot_opt.as_ref() {
-            slot.hwnd.apply_layout(
-                VideoLayoutMode::Multiscreen {
-                    slot: idx as u8,
-                    total_slots: total.max(1),
-                },
-                w,
-                h,
-            );
+    let targets: Vec<(usize, isize)> = {
+        let guard = state.multiscreen_slots.lock().await;
+        guard
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, s)| s.as_ref().map(|slot| (idx, slot.hwnd.as_isize())))
+            .collect()
+    };
+    let total = (targets.len() as u8).max(1);
+    for (idx, raw_hwnd) in targets {
+        let rect = VideoLayoutMode::Multiscreen {
+            slot: idx as u8,
+            total_slots: total,
         }
+        .compute_rect(w, h);
+        set_bounds_on_main(&app, raw_hwnd, rect, None);
     }
     Ok(())
 }
@@ -398,10 +529,11 @@ pub async fn multiscreen_set_audio_slot(
 
 #[tauri::command]
 pub async fn multiscreen_close(state: State<'_, AppState>) -> Result<(), String> {
-    let mut guard = state.multiscreen_slots.lock().await;
-    for s in guard.iter_mut() {
-        *s = None;
-    }
+    let old_slots: Vec<PlayerSlot> = {
+        let mut guard = state.multiscreen_slots.lock().await;
+        guard.iter_mut().filter_map(|s| s.take()).collect()
+    };
+    drop_slots_blocking(old_slots).await;
     Ok(())
 }
 

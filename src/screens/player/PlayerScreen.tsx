@@ -1089,7 +1089,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
           <button
             type="button"
             onClick={goBack}
-            className="glass-card tv-focus-pill"
+            className="tv-focus-pill"
             style={{
               width: 42,
               height: 42,
@@ -1097,7 +1097,11 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
               display: "inline-flex",
               alignItems: "center",
               justifyContent: "center",
-              background: "rgba(10, 18, 28, 0.68)",
+              background: "rgba(12, 22, 34, 0.76)",
+              border: "1px solid rgba(255, 255, 255, 0.16)",
+              color: "#FFFFFF",
+              backdropFilter: "blur(14px)",
+              cursor: "pointer",
               flexShrink: 0,
             }}
             aria-label="Indietro"
@@ -1156,7 +1160,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
           <button
             type="button"
             onClick={toggleFullscreen}
-            className="glass-card tv-focus-pill"
+            className="tv-focus-pill"
             style={{
               width: 36,
               height: 36,
@@ -1164,7 +1168,11 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
               display: "inline-flex",
               alignItems: "center",
               justifyContent: "center",
-              background: "rgba(10, 18, 28, 0.68)",
+              background: "rgba(12, 22, 34, 0.76)",
+              border: "1px solid rgba(255, 255, 255, 0.16)",
+              color: "#FFFFFF",
+              backdropFilter: "blur(14px)",
+              cursor: "pointer",
             }}
             title={isFullscreen ? "Esci da schermo intero" : "Schermo intero"}
           >
@@ -1467,35 +1475,33 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
                 <button
                   type="button"
                   onClick={() => sendCmd("jump_to_live_edge")}
-                  className="glass-card tv-focus-pill"
+                  className="tv-focus-pill"
                   style={{
-                    padding: "8px 12px",
+                    height: 36,
+                    padding: "0 14px",
                     borderRadius: 999,
                     display: "inline-flex",
                     alignItems: "center",
                     gap: 6,
                     fontSize: 12,
                     fontWeight: 700,
-                    background: "rgba(232, 17, 45, 0.22)",
-                    border: "1px solid rgba(232, 17, 45, 0.55)",
+                    letterSpacing: "0.05em",
+                    color: "#FFFFFF",
+                    background: "rgba(232, 17, 45, 0.24)",
+                    border: "1px solid rgba(255, 77, 106, 0.65)",
+                    boxShadow: "0 0 14px rgba(232, 17, 45, 0.22)",
+                    backdropFilter: "blur(14px)",
+                    cursor: "pointer",
                   }}
                 >
-                  <Radio size={14} style={{ color: "var(--live-red)" }} />
+                  <Radio size={14} style={{ color: "#FF4D6A" }} />
                   LIVE
                 </button>
                 <button
                   type="button"
                   onClick={() => sendCmd("timeshift_live", false)}
-                  className="glass-card tv-focus-pill"
-                  style={{
-                    padding: "8px 10px",
-                    borderRadius: 12,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    fontSize: 12,
-                    fontWeight: 600,
-                  }}
+                  className="tv-focus-pill"
+                  style={transportBtnStyle()}
                   title="Indietro 10s"
                 >
                   <Rewind size={15} />
@@ -1506,14 +1512,19 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
               <button
                 type="button"
                 onClick={() => sendCmd("seek_absolute", 0)}
-                className="glass-card tv-focus-pill"
+                className="tv-focus-pill"
                 style={{
-                  width: 40,
-                  height: 40,
+                  width: 38,
+                  height: 38,
                   borderRadius: "50%",
+                  background: "rgba(12, 22, 34, 0.78)",
+                  border: "1px solid rgba(255, 255, 255, 0.16)",
+                  color: "#FFFFFF",
+                  backdropFilter: "blur(14px)",
                   display: "inline-flex",
                   alignItems: "center",
                   justifyContent: "center",
+                  cursor: "pointer",
                 }}
                 title="Ricomincia dall'inizio"
               >
@@ -1553,16 +1564,8 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
                 <button
                   type="button"
                   onClick={() => sendCmd("timeshift_live", true)}
-                  className="glass-card tv-focus-pill"
-                  style={{
-                    padding: "8px 10px",
-                    borderRadius: 12,
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    fontSize: 12,
-                    fontWeight: 600,
-                  }}
+                  className="tv-focus-pill"
+                  style={transportBtnStyle()}
                   title="Avanti 10s"
                 >
                   +10s
@@ -1570,12 +1573,14 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
                 </button>
                 <span
                   style={{
-                    padding: "4px 10px",
+                    padding: "6px 12px",
                     borderRadius: 999,
-                    background: "rgba(255, 255, 255, 0.1)",
+                    background: "rgba(12, 22, 34, 0.72)",
+                    border: "1px solid rgba(255, 255, 255, 0.14)",
                     fontSize: 11,
                     fontWeight: 700,
-                    color: "var(--text-secondary)",
+                    letterSpacing: "0.05em",
+                    color: "rgba(244, 248, 252, 0.90)",
                   }}
                 >
                   IN DIRETTA
@@ -1586,26 +1591,16 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
                 <button
                   type="button"
                   onClick={() => sendCmd("seek_relative", -10)}
-                  className="glass-card tv-focus-pill"
-                  style={{
-                    padding: "8px 10px",
-                    borderRadius: 12,
-                    fontSize: 12,
-                    fontWeight: 600,
-                  }}
+                  className="tv-focus-pill"
+                  style={transportBtnStyle()}
                 >
                   -10s
                 </button>
                 <button
                   type="button"
                   onClick={() => sendCmd("seek_relative", 10)}
-                  className="glass-card tv-focus-pill"
-                  style={{
-                    padding: "8px 10px",
-                    borderRadius: 12,
-                    fontSize: 12,
-                    fontWeight: 600,
-                  }}
+                  className="tv-focus-pill"
+                  style={transportBtnStyle()}
                 >
                   +10s
                 </button>
@@ -2338,6 +2333,25 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     </div>
   );
 };
+
+function transportBtnStyle(): React.CSSProperties {
+  return {
+    height: 36,
+    padding: "0 14px",
+    borderRadius: 999,
+    background: "rgba(12, 22, 34, 0.78)",
+    border: "1px solid rgba(255, 255, 255, 0.16)",
+    color: "#FFFFFF",
+    backdropFilter: "blur(14px)",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    fontSize: 12.5,
+    fontWeight: 600,
+    cursor: "pointer",
+  };
+}
 
 function capsuleBtnStyle(active: boolean): React.CSSProperties {
   return {

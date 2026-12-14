@@ -21,6 +21,13 @@ pub const LIVE_EDGE_THRESHOLD_MS: i64 = 5_000;
 const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
+pub const MPV_EVENT_END_FILE: i32 = 7;
+pub const MPV_EVENT_FILE_LOADED: i32 = 8;
+pub const MPV_EVENT_PLAYBACK_RESTART: i32 = 21;
+pub const MPV_END_FILE_REASON_ERROR: i32 = 4;
+
+static SHARED_MPV_LIB: std::sync::Mutex<Option<Arc<MpvLib>>> = std::sync::Mutex::new(None);
+
 #[repr(C)]
 pub struct MpvHandle {
     _private: [u8; 0],
@@ -86,6 +93,18 @@ impl MpvLib {
             candidates.push(PathBuf::from(manifest).join("resources").join("libmpv-2.dll"));
         }
         candidates.into_iter().find(|p| p.exists())
+    }
+
+    pub fn shared() -> Result<Arc<MpvLib>, MpvError> {
+        let mut guard = SHARED_MPV_LIB
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(lib) = guard.as_ref() {
+            return Ok(Arc::clone(lib));
+        }
+        let loaded = Arc::new(Self::load()?);
+        *guard = Some(Arc::clone(&loaded));
+        Ok(loaded)
     }
 
     pub fn load() -> Result<Self, MpvError> {
@@ -207,6 +226,8 @@ pub struct MpvEngine {
     variant_index: usize,
     buffering_retry_count: u32,
     has_reached_ready: bool,
+    buffering_since: Option<Instant>,
+    next_retry_at: Option<Instant>,
 }
 
 unsafe impl Send for MpvEngine {}
@@ -214,7 +235,7 @@ unsafe impl Sync for MpvEngine {}
 
 impl MpvEngine {
     pub fn create(wid: Option<isize>, is_live: bool) -> Result<Self, MpvError> {
-        let lib = Arc::new(MpvLib::load()?);
+        let lib = MpvLib::shared()?;
         let handle = unsafe { (lib.mpv_create)() };
         if handle.is_null() {
             return Err(MpvError::CreateFailed);
@@ -228,23 +249,47 @@ impl MpvEngine {
             variant_index: 0,
             buffering_retry_count: 0,
             has_reached_ready: false,
+            buffering_since: None,
+            next_retry_at: None,
         };
 
-        engine.set_option("vo", "gpu")?;
-        engine.set_option("gpu-api", "d3d11")?;
-        engine.set_option("hwdec", "d3d11va")?;
-        engine.set_option("user-agent", "WaveStream/1.0")?;
-        engine.set_option("cache", "yes")?;
-        engine.set_option("network-timeout", "15")?;
+        engine.set_option("vo", if wid.is_some() { "gpu" } else { "null" })?;
+        engine.set_option("idle", "yes")?;
+        engine.set_option("force-window", "no")?;
+        engine.set_option("osc", "no")?;
+        engine.set_option("osd-level", "0")?;
         engine.set_option("ytdl", "no")?;
         engine.set_option("keep-open", "yes")?;
-        if is_live {
-            engine.set_option("demuxer-max-bytes", "67108864")?;
-            engine.set_option("demuxer-max-back-bytes", "67108864")?;
-        }
+        engine.set_option("cache", "yes")?;
         if let Some(w) = wid {
             engine.set_option("wid", &w.to_string())?;
         }
+
+        // GPU, decode & A/V sync
+        engine.set_option_best_effort("gpu-api", "d3d11");
+        engine.set_option_best_effort("hwdec", "auto-safe");
+        engine.set_option_best_effort("d3d11-sync-interval", "1");
+        engine.set_option_best_effort("video-sync", "audio");
+        engine.set_option_best_effort("framedrop", "vo");
+        engine.set_option_best_effort("vd-lavc-threads", "0");
+        engine.set_option_best_effort("audio-pitch-correction", "yes");
+
+        // Network & IPTV reconnect resilience
+        engine.set_option_best_effort("user-agent", "WaveStream/1.0");
+        engine.set_option_best_effort("tls-verify", "no");
+        engine.set_option_best_effort("network-timeout", "10");
+        engine.set_option_best_effort(
+            "stream-lavf-o",
+            "reconnect=1,reconnect_streamed=1,reconnect_delay_max=2,reconnect_on_network_error=1",
+        );
+
+        // Zero unnecessary initial/rebuffer stalls
+        engine.set_option_best_effort("cache-pause-initial", "no");
+        engine.set_option_best_effort("cache-pause-wait", "1");
+        engine.set_option_best_effort("cache-on-disk", "no");
+        engine.set_option_best_effort("hls-bitrate", "max");
+
+        engine.apply_mode_options(is_live, true);
 
         let init_code = unsafe { (engine.lib.mpv_initialize)(engine.handle) };
         if init_code < 0 {
@@ -255,6 +300,53 @@ impl MpvEngine {
         }
 
         Ok(engine)
+    }
+
+    fn set_option_best_effort(&self, name: &str, value: &str) {
+        if let Err(err) = self.set_option(name, value) {
+            log::warn!("mpv option {name}={value} ignored: {err}");
+        }
+    }
+
+    fn set_property_best_effort(&self, name: &str, value: &str) {
+        if let Err(err) = self.set_property_string(name, value) {
+            log::warn!("mpv property {name}={value} ignored: {err}");
+        }
+    }
+
+    fn apply_mode_options(&self, is_live: bool, is_init: bool) {
+        let pairs: &[(&str, &str)] = if is_live {
+            &[
+                ("demuxer-lavf-analyzeduration", "1.2"),
+                ("demuxer-lavf-probesize", "1048576"),
+                ("demuxer-readahead-secs", "4"),
+                ("demuxer-max-bytes", "67108864"),
+                ("demuxer-max-back-bytes", "67108864"),
+            ]
+        } else {
+            &[
+                ("demuxer-lavf-analyzeduration", "1.5"),
+                ("demuxer-lavf-probesize", "2097152"),
+                ("demuxer-readahead-secs", "20"),
+                ("demuxer-max-bytes", "157286400"),
+                ("demuxer-max-back-bytes", "52428800"),
+                ("hr-seek", "yes"),
+                ("hr-seek-framedrop", "yes"),
+            ]
+        };
+
+        for &(k, v) in pairs {
+            if is_init {
+                self.set_option_best_effort(k, v);
+            } else {
+                self.set_property_best_effort(k, v);
+            }
+        }
+    }
+
+    pub fn reconfigure_mode(&mut self, is_live: bool) {
+        self.is_live = is_live;
+        self.apply_mode_options(is_live, false);
     }
 
     pub fn set_option(&self, name: &str, value: &str) -> Result<(), MpvError> {
@@ -391,12 +483,27 @@ impl MpvEngine {
         Ok(())
     }
 
-    pub fn load_url(&mut self, url: &str) -> Result<(), MpvError> {
+    pub fn load_url_with_start(&mut self, url: &str, start_sec: Option<f64>) -> Result<(), MpvError> {
         self.stream_variants = build_stream_variants(url);
         self.variant_index = 0;
         self.buffering_retry_count = 0;
         self.has_reached_ready = false;
+        self.buffering_since = None;
+        self.next_retry_at = None;
+        if !self.is_live {
+            if let Some(pos) = start_sec.filter(|&p| p > 1.0) {
+                self.set_property_best_effort("start", &format!("+{pos:.1}"));
+            } else {
+                self.set_property_best_effort("start", "none");
+            }
+        } else {
+            self.set_property_best_effort("start", "none");
+        }
         self.command(&["loadfile", url, "replace"])
+    }
+
+    pub fn load_url(&mut self, url: &str) -> Result<(), MpvError> {
+        self.load_url_with_start(url, None)
     }
 
     pub fn try_switch_stream_variant(&mut self) -> Result<bool, MpvError> {
@@ -434,6 +541,57 @@ impl MpvEngine {
     pub fn mark_ready(&mut self) {
         self.has_reached_ready = true;
         self.buffering_retry_count = 0;
+        self.buffering_since = None;
+        self.next_retry_at = None;
+    }
+
+    pub fn handle_stream_error(&mut self) {
+        if let Ok(true) = self.try_switch_stream_variant() {
+            self.buffering_since = None;
+            self.next_retry_at = None;
+            return;
+        }
+        if self.is_live {
+            if let Ok(Some(delay_ms)) = self.on_buffering_timeout() {
+                self.next_retry_at = Some(Instant::now() + Duration::from_millis(delay_ms));
+            }
+        }
+    }
+
+    pub fn check_watchdog(&mut self, snapshot: &PlayerSnapshot) {
+        if snapshot.video_width > 0 && !snapshot.buffering && !snapshot.paused {
+            self.mark_ready();
+            return;
+        }
+        if !self.is_live || snapshot.paused {
+            self.buffering_since = None;
+            return;
+        }
+        if let Some(retry_at) = self.next_retry_at {
+            if Instant::now() >= retry_at {
+                self.next_retry_at = None;
+                let current_url = self
+                    .stream_variants
+                    .get(self.variant_index)
+                    .cloned()
+                    .unwrap_or_default();
+                if !current_url.is_empty() {
+                    let _ = self.command(&["loadfile", &current_url, "replace"]);
+                }
+            }
+            return;
+        }
+        if snapshot.buffering {
+            let started = self.buffering_since.get_or_insert_with(Instant::now);
+            if started.elapsed() >= Duration::from_millis(self.buffering_timeout_ms()) {
+                self.buffering_since = None;
+                if let Ok(Some(delay_ms)) = self.on_buffering_timeout() {
+                    self.next_retry_at = Some(Instant::now() + Duration::from_millis(delay_ms));
+                }
+            }
+        } else {
+            self.buffering_since = None;
+        }
     }
 
     pub fn buffering_timeout_ms(&self) -> u64 {
@@ -531,9 +689,16 @@ impl MpvEngine {
         let video_width = self.get_property_i64("width").unwrap_or(0);
         let video_height = self.get_property_i64("height").unwrap_or(0);
         let demuxer_cache_duration = self.get_property_f64("demuxer-cache-duration").unwrap_or(0.0);
-        let buffering = self
+        let paused_for_cache = self
             .get_property_string("paused-for-cache")
             .is_some_and(|s| s == "yes");
+        let core_idle = self
+            .get_property_string("core-idle")
+            .is_some_and(|s| s == "yes");
+        let eof_reached = self
+            .get_property_string("eof-reached")
+            .is_some_and(|s| s == "yes");
+        let buffering = paused_for_cache || (!paused && core_idle && !eof_reached);
 
         PlayerSnapshot {
             paused,
@@ -549,13 +714,24 @@ impl MpvEngine {
         }
     }
 
-    pub fn poll_event(&self, timeout_sec: f64) -> Option<i32> {
+    pub fn poll_event_detail(&self, timeout_sec: f64) -> Option<(i32, i32)> {
         let ev = unsafe { (self.lib.mpv_wait_event)(self.handle, timeout_sec) };
         if ev.is_null() {
-            None
-        } else {
-            Some(unsafe { (*ev).event_id })
+            return None;
         }
+        unsafe {
+            let event_id = (*ev).event_id;
+            let reason = if event_id == MPV_EVENT_END_FILE && !(*ev).data.is_null() {
+                *((*ev).data as *const c_int)
+            } else {
+                0
+            };
+            Some((event_id, reason))
+        }
+    }
+
+    pub fn poll_event(&self, timeout_sec: f64) -> Option<i32> {
+        self.poll_event_detail(timeout_sec).map(|(id, _)| id)
     }
 }
 
@@ -657,6 +833,19 @@ mod tests {
             assert!(rc >= 0, "mpv_initialize failed with code {rc}: {}", lib.error_str(rc));
             (lib.mpv_terminate_destroy)(handle);
         }
+    }
+
+    #[test]
+    fn test_mpv_engine_live_and_vod_profiles() {
+        let lib1 = MpvLib::shared().expect("shared libmpv");
+        let lib2 = MpvLib::shared().expect("shared libmpv cached");
+        assert!(Arc::ptr_eq(&lib1, &lib2));
+
+        let mut live = MpvEngine::create(None, true).expect("live profile create");
+        let vod = MpvEngine::create(None, false).expect("vod profile create");
+        live.reconfigure_mode(false);
+        drop(live);
+        drop(vod);
     }
 
     #[test]

@@ -8,13 +8,15 @@ use thiserror::Error;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, SetWindowPos, ShowWindow,
-    CS_HREDRAW, CS_OWNDC, CS_VREDRAW, HWND_BOTTOM, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE,
-    SW_SHOWNOACTIVATE, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, IsWindow, PostMessageW, RegisterClassExW,
+    SetWindowPos, ShowWindow, CS_HREDRAW, CS_OWNDC, CS_VREDRAW, HTTRANSPARENT, HWND_BOTTOM,
+    SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, WM_APP, WM_NCHITTEST, WNDCLASSEXW,
+    WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
 };
 
 static REGISTER_CLASS: Once = Once::new();
 const CLASS_NAME: &str = "WaveStreamVideoChildHwnd";
+const WM_APP_DESTROY: u32 = WM_APP + 1;
 
 #[derive(Debug, Error)]
 pub enum HwndError {
@@ -171,13 +173,17 @@ impl ChildVideoHwnd {
         self.hwnd as isize
     }
 
-    pub fn set_bounds(&self, rect: VideoRect) {
-        if self.hwnd.is_null() {
+    pub fn set_bounds_raw(raw_hwnd: isize, rect: VideoRect) {
+        if raw_hwnd == 0 {
             return;
         }
+        let hwnd = raw_hwnd as HWND;
         unsafe {
+            if IsWindow(hwnd) == 0 {
+                return;
+            }
             SetWindowPos(
-                self.hwnd,
+                hwnd,
                 HWND_BOTTOM,
                 rect.x,
                 rect.y,
@@ -188,18 +194,30 @@ impl ChildVideoHwnd {
         }
     }
 
+    pub fn set_visible_raw(raw_hwnd: isize, visible: bool) {
+        if raw_hwnd == 0 {
+            return;
+        }
+        let hwnd = raw_hwnd as HWND;
+        unsafe {
+            if IsWindow(hwnd) == 0 {
+                return;
+            }
+            ShowWindow(hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+        }
+    }
+
+    pub fn set_bounds(&self, rect: VideoRect) {
+        Self::set_bounds_raw(self.hwnd as isize, rect);
+    }
+
     pub fn apply_layout(&self, mode: VideoLayoutMode, parent_width: i32, parent_height: i32) {
         let rect = mode.compute_rect(parent_width, parent_height);
         self.set_bounds(rect);
     }
 
     pub fn set_visible(&self, visible: bool) {
-        if self.hwnd.is_null() {
-            return;
-        }
-        unsafe {
-            ShowWindow(self.hwnd, if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
-        }
+        Self::set_visible_raw(self.hwnd as isize, visible);
     }
 }
 
@@ -207,7 +225,10 @@ impl Drop for ChildVideoHwnd {
     fn drop(&mut self) {
         if !self.hwnd.is_null() {
             unsafe {
-                DestroyWindow(self.hwnd);
+                if IsWindow(self.hwnd) != 0 {
+                    // DestroyWindow must run on the owning UI thread; post WM_APP_DESTROY so Drop never deadlocks cross-thread.
+                    PostMessageW(self.hwnd, WM_APP_DESTROY, 0, 0);
+                }
             }
             self.hwnd = null_mut();
         }
@@ -220,7 +241,14 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    match msg {
+        WM_NCHITTEST => HTTRANSPARENT as LRESULT,
+        WM_APP_DESTROY => {
+            DestroyWindow(hwnd);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
 }
 
 fn to_wide(s: &str) -> Vec<u16> {

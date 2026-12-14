@@ -32,8 +32,9 @@ use crate::subtitles::OpenSubtitlesClient;
 use crate::update::WindowsUpdateManager;
 
 pub struct PlayerSlot {
-    pub hwnd: ChildVideoHwnd,
+    // Field order matters: mpv_terminate_destroy must finish before hwnd posts WM_APP_DESTROY.
     pub engine: MpvEngine,
+    pub hwnd: ChildVideoHwnd,
     pub url: String,
     pub title: String,
     pub is_live: bool,
