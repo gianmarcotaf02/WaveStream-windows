@@ -37,9 +37,9 @@ export const SerieAMatchCenterDialog: React.FC<
   const isLive = isSerieALive(match.status);
   const hasScore = match.home_score != null && match.away_score != null;
   const homeShort =
-    match.home_team.short_name || match.home_team.name || "Casa";
+    match.home_team?.short_name || match.home_team?.name || "Casa";
   const awayShort =
-    match.away_team.short_name || match.away_team.name || "Ospite";
+    match.away_team?.short_name || match.away_team?.name || "Ospite";
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -57,9 +57,9 @@ export const SerieAMatchCenterDialog: React.FC<
     setChannelsLoading(true);
     tauriApi
       .getSerieAMatchChannels({
-        homeName: match.home_team.name || homeShort,
+        homeName: match.home_team?.name || homeShort,
         homeShortName: homeShort,
-        awayName: match.away_team.name || awayShort,
+        awayName: match.away_team?.name || awayShort,
         awayShortName: awayShort,
       })
       .then((list) => {
@@ -74,7 +74,7 @@ export const SerieAMatchCenterDialog: React.FC<
     return () => {
       active = false;
     };
-  }, [match.id, match.home_team.name, match.away_team.name, homeShort, awayShort]);
+  }, [match.id, match.home_team?.name, match.away_team?.name, homeShort, awayShort]);
 
   useEffect(() => {
     let active = true;

@@ -1,6 +1,6 @@
 [package]
 name = "wavestream-windows"
-version = "1.0.4"
+version = "1.0.5"
 description = "WaveStream IPTV Player for Windows"
 authors = ["WaveStream"]
 edition = "2021"

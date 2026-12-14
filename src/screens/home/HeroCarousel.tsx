@@ -177,10 +177,10 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
       match.home_score != null && match.away_score != null;
     const kickoffLabel = !isLive ? getSerieAKickoffLabel(match, nowMs) : null;
     const homeShort =
-      match.home_team.short_name || match.home_team.name || "Casa";
+      match.home_team?.short_name || match.home_team?.name || "Casa";
     const awayShort =
-      match.away_team.short_name || match.away_team.name || "Trasferta";
-    const stadium = getStadiumForTla(match.home_team.tla);
+      match.away_team?.short_name || match.away_team?.name || "Trasferta";
+    const stadium = getStadiumForTla(match.home_team?.tla);
 
     return (
       <section

@@ -1,7 +1,83 @@
-import { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { tauriApi } from "./api/tauri";
 import { UpdateReminderToast } from "./components/UpdateReminderToast";
 import { useInputNavigation } from "./hooks/useInputNavigation";
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  message: string;
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+
+  static getDerivedStateFromError(err: unknown): ErrorBoundaryState {
+    return {
+      hasError: true,
+      message: err instanceof Error ? err.message : String(err),
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div
+          style={{
+            width: "100vw",
+            height: "100vh",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: 14,
+            padding: 32,
+            background: "var(--surface-0)",
+            color: "var(--text-primary)",
+            textAlign: "center",
+            boxSizing: "border-box",
+          }}
+        >
+          <div style={{ fontSize: 18, fontWeight: 700 }}>
+            Si e verificato un errore imprevisto
+          </div>
+          <div
+            style={{
+              maxWidth: 520,
+              fontSize: 13,
+              color: "var(--text-secondary)",
+              wordBreak: "break-word",
+            }}
+          >
+            {this.state.message}
+          </div>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            style={{
+              padding: "10px 22px",
+              borderRadius: 9999,
+              border: "none",
+              background: "var(--accent)",
+              color: "#FFFFFF",
+              fontSize: 13.5,
+              fontWeight: 700,
+              cursor: "pointer",
+            }}
+          >
+            Ricarica
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 import type { NavProps, Route } from "./navigation/routes";
 import { AllCategoriesScreen } from "./screens/catalog/AllCategoriesScreen";
 import {
@@ -165,7 +241,7 @@ export default function App() {
   };
 
   return (
-    <>
+    <AppErrorBoundary>
       {renderScreen()}
       <UpdateReminderToast
         visible={
@@ -181,6 +257,6 @@ export default function App() {
         }
         onCheckTrigger={current.name === "main"}
       />
-    </>
+    </AppErrorBoundary>
   );
 }

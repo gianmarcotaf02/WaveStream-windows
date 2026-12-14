@@ -10,6 +10,7 @@ use crate::db::models::{
     WatchProgress,
 };
 use crate::db::now_millis;
+use crate::enrichment::serie_a::{SerieAMatch as ApiSerieAMatch, SerieATeam as ApiSerieATeam};
 use crate::iptv::content_filters;
 
 const SERIE_A_HERO_BEFORE_MS: i64 = 30 * 60 * 1000;
@@ -25,11 +26,40 @@ pub struct HeroSlideDto {
     pub kind: String,
     pub movie: Option<Movie>,
     pub series: Option<Series>,
-    pub serie_a_match: Option<DbSerieAMatch>,
+    pub serie_a_match: Option<ApiSerieAMatch>,
     pub watch_progress: Option<WatchProgress>,
     pub resume_season: Option<i32>,
     pub resume_episode: Option<i32>,
     pub is_cw_derived: bool,
+}
+
+fn db_match_to_api(m: DbSerieAMatch) -> ApiSerieAMatch {
+    let utc_date = chrono::DateTime::from_timestamp_millis(m.utc_date_millis)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_default();
+    ApiSerieAMatch {
+        id: m.id,
+        utc_date,
+        utc_date_millis: m.utc_date_millis,
+        status: m.status,
+        matchday: m.matchday,
+        home_team: ApiSerieATeam {
+            id: None,
+            name: Some(m.home_name),
+            short_name: Some(m.home_short_name),
+            tla: Some(m.home_tla),
+            crest: m.home_crest,
+        },
+        away_team: ApiSerieATeam {
+            id: None,
+            name: Some(m.away_name),
+            short_name: Some(m.away_short_name),
+            tla: Some(m.away_tla),
+            crest: m.away_crest,
+        },
+        home_score: m.home_score,
+        away_score: m.away_score,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -450,7 +480,7 @@ pub async fn get_tab_data(
                             kind: "serie_a".to_string(),
                             movie: None,
                             series: None,
-                            serie_a_match: Some(m),
+                            serie_a_match: Some(db_match_to_api(m)),
                             watch_progress: None,
                             resume_season: None,
                             resume_episode: None,
@@ -898,7 +928,7 @@ pub async fn get_tab_data(
                 kind: "serie_a".to_string(),
                 movie: None,
                 series: None,
-                serie_a_match: Some(m),
+                serie_a_match: Some(db_match_to_api(m)),
                 watch_progress: None,
                 resume_season: None,
                 resume_episode: None,
@@ -1007,5 +1037,14 @@ mod tests {
         let tokens = genre_match_tokens("Fantascienza");
         assert!(tokens.contains(&"fantascienza".to_string()));
         assert!(tokens.contains(&"sci-fi".to_string()));
+    }
+
+    #[test]
+    fn test_db_match_to_api_serialization() {
+        let api = db_match_to_api(dummy_match(7, 1_700_000_000_000, "TIMED"));
+        let val = serde_json::to_value(&api).expect("serialize");
+        assert_eq!(val["home_team"]["tla"], "INT");
+        assert_eq!(val["away_team"]["tla"], "MIL");
+        assert_eq!(val["home_team"]["short_name"], "Inter");
     }
 }

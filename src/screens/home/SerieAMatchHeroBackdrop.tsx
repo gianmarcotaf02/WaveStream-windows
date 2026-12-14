@@ -4,8 +4,8 @@ import { getTeamColors } from "./serieATeamColors";
 
 const SLASH_MID_PERCENT = 71; // (62% + 80%) / 2
 
-export function isSerieALive(status: string): boolean {
-  const s = status.trim().toUpperCase();
+export function isSerieALive(status?: string | null): boolean {
+  const s = (status ?? "").trim().toUpperCase();
   return s === "IN_PLAY" || s === "LIVE" || s === "PAUSED";
 }
 
@@ -32,8 +32,8 @@ export const SerieAMatchHeroBackdrop: React.FC<SerieAMatchHeroBackdropProps> = (
   crestSlashGap = 52,
 }) => {
   const uid = useId().replace(/:/g, "");
-  const [homeTop, homeBottom] = getTeamColors(match.home_team.tla);
-  const [awayTop, awayBottom] = getTeamColors(match.away_team.tla);
+  const [homeTop, homeBottom] = getTeamColors(match.home_team?.tla);
+  const [awayTop, awayBottom] = getTeamColors(match.away_team?.tla);
 
   return (
     <div
@@ -117,10 +117,10 @@ export const SerieAMatchHeroBackdrop: React.FC<SerieAMatchHeroBackdropProps> = (
         />
       </svg>
 
-      {match.home_team.crest && (
+      {match.home_team?.crest && (
         <img
           src={match.home_team.crest}
-          alt={match.home_team.name || "Casa"}
+          alt={match.home_team?.name || "Casa"}
           draggable={false}
           style={{
             position: "absolute",
@@ -135,10 +135,10 @@ export const SerieAMatchHeroBackdrop: React.FC<SerieAMatchHeroBackdropProps> = (
         />
       )}
 
-      {match.away_team.crest && (
+      {match.away_team?.crest && (
         <img
           src={match.away_team.crest}
-          alt={match.away_team.name || "Ospite"}
+          alt={match.away_team?.name || "Ospite"}
           draggable={false}
           style={{
             position: "absolute",
