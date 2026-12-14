@@ -83,7 +83,10 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ nav }) => {
             profiles[0];
           await tauriApi.selectProfile(target.id);
           targetRouteRef.current = { name: "loading" };
-        } else if (prefs.autoStartMode === "LAST_USED") {
+        } else if (
+          prefs.autoStartMode === "LAST_USED" ||
+          prefs.autoStartMode === "last"
+        ) {
           const last =
             profiles.find((p) => p.isLastUsed) ??
             profiles.find((p) => p.id === prefs.currentProfileId) ??

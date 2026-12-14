@@ -84,16 +84,31 @@ impl RatingsRepository {
         self.cache.write().await.clear();
     }
 
-    /// Cascata 5 sorgenti:
-    /// 1. OMDb (per IMDb ID o titolo+anno)
-    /// 2. Cinemeta (aggiornamento/fallback IMDb rating)
-    /// 3. IMDb GraphQL (se IMDb rating ancora assente)
-    /// 4. Rotten Tomatoes HTML scraper (critics + audience)
-    /// 5. Metacritic JSON-LD scraper (Metascore)
     pub async fn get_ratings(
         &self,
         imdb_id: Option<&str>,
         title: &str,
+        year: Option<i32>,
+        is_series: bool,
+    ) -> Option<RatingInfo> {
+        self.get_ratings_with_fallbacks(imdb_id, title, Some(title), year, is_series)
+            .await
+    }
+
+    /// Cascata completa a 8 step (allineata a ImdbRatingsRepository.kt):
+    /// 1. IMDb ID (OMDb `i=` + Cinemeta + IMDb GraphQL)
+    /// 2. `english_title` (con anno, poi senza anno)
+    /// 3. `clean_title_for_omdb(original_title)` (con anno, poi senza anno)
+    /// 4. OMDb Search API (`s=`)
+    /// 5. Cinemeta title search (`catalog/{kind}/top/search/{q}.json`)
+    /// 6. Prima parte del titolo prima di `-`, `:`, `/` o `|`
+    /// 7. Rotten Tomatoes HTML scraper (sempre su `english_title` se presente)
+    /// 8. Metacritic JSON-LD scraper + top-up Cinemeta / IMDb GraphQL
+    pub async fn get_ratings_with_fallbacks(
+        &self,
+        imdb_id: Option<&str>,
+        original_title: &str,
+        english_title: Option<&str>,
         year: Option<i32>,
         is_series: bool,
     ) -> Option<RatingInfo> {
@@ -102,9 +117,10 @@ impl RatingsRepository {
             .filter(|s| s.starts_with("tt"))
             .map(|s| s.to_string());
         let media_tag = if is_series { "series" } else { "movie" };
+        let preferred_en = resolve_preferred_english_title(original_title, english_title);
         let cache_key = clean_imdb
             .clone()
-            .unwrap_or_else(|| format!("{title}:{year:?}:{media_tag}"));
+            .unwrap_or_else(|| format!("{preferred_en}:{year:?}:{media_tag}"));
 
         let now_ms = chrono::Utc::now().timestamp_millis();
         {
@@ -116,28 +132,111 @@ impl RatingsRepository {
             }
         }
 
-        // 1. OMDb
-        let mut info = if let Some(ref id) = clean_imdb {
-            self.fetch_omdb_by_id(id).await
-        } else {
-            self.fetch_omdb_by_title(title, year, Some(media_tag)).await
+        let mut info: Option<RatingInfo> = None;
+
+        // 1. Lookup per IMDb ID
+        if let Some(ref id) = clean_imdb {
+            info = self.fetch_omdb_by_id(id).await;
         }
-        .unwrap_or_else(|| RatingInfo {
+
+        // 2. Lookup per titolo inglese (con anno -> senza anno)
+        if info.is_none() && !preferred_en.is_empty() {
+            if year.is_some() {
+                info = self
+                    .fetch_omdb_by_title(&preferred_en, year, Some(media_tag))
+                    .await;
+            }
+            if info.is_none() {
+                info = self
+                    .fetch_omdb_by_title(&preferred_en, None, Some(media_tag))
+                    .await;
+            }
+        }
+
+        // 3. Lookup per titolo originale pulito (con anno -> senza anno)
+        let cleaned_original = clean_title_for_omdb(original_title);
+        if info.is_none()
+            && !cleaned_original.is_empty()
+            && !cleaned_original.eq_ignore_ascii_case(&preferred_en)
+        {
+            if year.is_some() {
+                info = self
+                    .fetch_omdb_by_title(&cleaned_original, year, Some(media_tag))
+                    .await;
+            }
+            if info.is_none() {
+                info = self
+                    .fetch_omdb_by_title(&cleaned_original, None, Some(media_tag))
+                    .await;
+            }
+        }
+
+        // 4. OMDb Search API (`s=`)
+        if info.is_none() {
+            let search_query = if !preferred_en.is_empty() {
+                preferred_en.as_str()
+            } else {
+                cleaned_original.as_str()
+            };
+            if !search_query.is_empty() {
+                if let Some(found_id) = self
+                    .search_omdb_imdb_id(search_query, year, Some(media_tag))
+                    .await
+                {
+                    info = self.fetch_omdb_by_id(&found_id).await;
+                }
+            }
+        }
+
+        // 5. Cinemeta title search fallback
+        if info.is_none() {
+            let search_query = if !preferred_en.is_empty() {
+                preferred_en.as_str()
+            } else {
+                cleaned_original.as_str()
+            };
+            if !search_query.is_empty() {
+                if let Some(found_id) = self.search_cinemeta_imdb_id(search_query, media_tag).await {
+                    info = self.fetch_omdb_by_id(&found_id).await.or_else(|| {
+                        Some(RatingInfo {
+                            imdb_id: Some(found_id),
+                            ..Default::default()
+                        })
+                    });
+                }
+            }
+        }
+
+        // 6. Prima parte del titolo prima di separatori (-, :, /, |)
+        if info.is_none() {
+            let base = if !preferred_en.is_empty() {
+                preferred_en.as_str()
+            } else {
+                cleaned_original.as_str()
+            };
+            if let Some(head) = first_title_segment(base) {
+                info = self.fetch_omdb_by_title(&head, year, Some(media_tag)).await;
+                if info.is_none() && year.is_some() {
+                    info = self.fetch_omdb_by_title(&head, None, Some(media_tag)).await;
+                }
+            }
+        }
+
+        let mut info = info.unwrap_or_else(|| RatingInfo {
             imdb_id: clean_imdb.clone(),
             ..Default::default()
         });
-
         let resolved_imdb = info.imdb_id.clone().or(clean_imdb);
         info.imdb_id = resolved_imdb.clone();
 
-        // 2. Cinemeta (freshen / fill IMDb rating)
+        // Top-up Cinemeta (voto IMDb aggiornato)
         if let Some(ref id) = resolved_imdb {
             if let Some(cm_rating) = self.fetch_cinemeta_rating(id, media_tag).await {
                 info.imdb_rating = Some(cm_rating);
             }
         }
 
-        // 3. IMDb GraphQL fallback if IMDb rating still missing
+        // Top-up IMDb GraphQL
         if info.imdb_rating.is_none() {
             if let Some(ref id) = resolved_imdb {
                 if let Some((rating, votes)) = self.fetch_imdb_graphql(id).await {
@@ -149,9 +248,19 @@ impl RatingsRepository {
             }
         }
 
-        // 4. Rotten Tomatoes scraper (if Tomatometer or Popcornmeter missing)
-        if info.rotten_tomatoes_score.is_none() || info.audience_score.is_none() {
-            if let Some((critics, audience)) = self.scrape_rotten_tomatoes(title, year, is_series).await {
+        // 7. Rotten Tomatoes scraper (usa sempre titolo inglese/originale)
+        let scrape_title = if !preferred_en.is_empty() {
+            preferred_en.as_str()
+        } else {
+            cleaned_original.as_str()
+        };
+        if (info.rotten_tomatoes_score.is_none() || info.audience_score.is_none())
+            && !scrape_title.is_empty()
+        {
+            if let Some((critics, audience)) = self
+                .scrape_rotten_tomatoes(scrape_title, year, is_series)
+                .await
+            {
                 if info.rotten_tomatoes_score.is_none() {
                     info.rotten_tomatoes_score = critics;
                 }
@@ -161,9 +270,9 @@ impl RatingsRepository {
             }
         }
 
-        // 5. Metacritic JSON-LD scraper (if Metascore missing)
-        if info.metacritic_score.is_none() {
-            info.metacritic_score = self.scrape_metacritic(title, year, is_series).await;
+        // 8. Metacritic JSON-LD scraper
+        if info.metacritic_score.is_none() && !scrape_title.is_empty() {
+            info.metacritic_score = self.scrape_metacritic(scrape_title, year, is_series).await;
         }
 
         let result = if info.has_ratings() { Some(info) } else { None };
@@ -175,6 +284,73 @@ impl RatingsRepository {
             },
         );
         result
+    }
+
+    /// Scraper leggero dedicato per integrare solo Tomatometer e Popcornmeter mancanti.
+    pub async fn fetch_rt_scores(
+        &self,
+        english_title: &str,
+        year: Option<i32>,
+        is_series: bool,
+    ) -> Option<(Option<i32>, Option<i32>)> {
+        let cleaned = clean_title_for_omdb(english_title);
+        if cleaned.is_empty() {
+            return None;
+        }
+        self.scrape_rotten_tomatoes(&cleaned, year, is_series).await
+    }
+
+    async fn search_omdb_imdb_id(
+        &self,
+        query: &str,
+        year: Option<i32>,
+        media_type: Option<&str>,
+    ) -> Option<String> {
+        let mut url = format!(
+            "{OMDB_BASE_URL}?apikey={}&s={}",
+            self.omdb_api_key,
+            urlencoding::encode(query)
+        );
+        if let Some(y) = year {
+            url.push_str(&format!("&y={y}"));
+        }
+        if let Some(t) = media_type {
+            url.push_str(&format!("&type={t}"));
+        }
+        let resp = self.http.get(&url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let json: Value = resp.json().await.ok()?;
+        if json.get("Response").and_then(|v| v.as_str()) != Some("True") {
+            return None;
+        }
+        json.get("Search")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|item| item.get("imdbID"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+    }
+
+    async fn search_cinemeta_imdb_id(&self, query: &str, media_type: &str) -> Option<String> {
+        let kind = if media_type == "series" { "series" } else { "movie" };
+        let url = format!(
+            "{CINEMETA_BASE_URL}/catalog/{kind}/top/search/{}.json",
+            urlencoding::encode(query)
+        );
+        let resp = self.http.get(&url).send().await.ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let json: Value = resp.json().await.ok()?;
+        json.get("metas")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|m| m.get("imdb_id").or_else(|| m.get("id")))
+            .and_then(|v| v.as_str())
+            .filter(|s| s.starts_with("tt"))
+            .map(|s| s.to_string())
     }
 
     async fn fetch_omdb_by_id(&self, imdb_id: &str) -> Option<RatingInfo> {
@@ -531,6 +707,46 @@ fn rt_slug(title: &str, keep_article: bool) -> String {
     slug
 }
 
+fn resolve_preferred_english_title(original_title: &str, english_title: Option<&str>) -> String {
+    let candidate = english_title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(original_title);
+    clean_title_for_omdb(candidate)
+}
+
+fn first_title_segment(title: &str) -> Option<String> {
+    for sep in [" - ", ": ", " / ", " | "] {
+        if let Some((head, _)) = title.split_once(sep) {
+            let trimmed = head.trim();
+            if trimmed.len() >= 3 && trimmed != title.trim() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn clean_title_for_omdb(title: &str) -> String {
+    let without_year = strip_year_parens(title);
+    let cleaned_brackets = Regex::new(r"\[[^\]]*\]|\([^)]*\)")
+        .map(|re| re.replace_all(&without_year, " ").into_owned())
+        .unwrap_or(without_year);
+    let tag_re = Regex::new(
+        r"(?i)\b(4K|UHD|FHD|HD|SD|1080P|720P|2160P|HDR10?\+?|DV|DOLBY\s*VISION|BLURAY|BLU-RAY|BDRIP|BRRIP|WEBRIP|WEB-DL|WEBDL|HDTV|DVDRIP|ITA|ENG|SUB|SUB-ITA|SUBITA|MULTI|DUAL|AC3|DTS|EAC3|H264|H265|HEVC|X264|X265|EXTENDED|UNRATED|DIRECTORS\s*CUT)\b"
+    ).ok();
+    let no_tags = match tag_re {
+        Some(re) => re.replace_all(&cleaned_brackets, " ").into_owned(),
+        None => cleaned_brackets,
+    };
+    no_tags
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| c == '-' || c == ':' || c == '|' || c.is_whitespace())
+        .to_string()
+}
+
 fn mc_slug(title: &str) -> String {
     let base = strip_year_parens(title).to_lowercase();
     let cleaned: String = base
@@ -568,5 +784,21 @@ mod tests {
         let html = r#"<rt-text slot="critics-score">94%</rt-text><rt-text slot="audience-score">89%</rt-text>"#;
         assert_eq!(extract_rt_score(html, "criticsScore"), Some(94));
         assert_eq!(extract_rt_score(html, "audienceScore"), Some(89));
+    }
+
+    #[test]
+    fn test_clean_title_for_omdb_and_english_preference() {
+        assert_eq!(
+            clean_title_for_omdb("The Dark Knight (2008) [1080p] ITA WEB-DL"),
+            "The Dark Knight"
+        );
+        assert_eq!(
+            resolve_preferred_english_title("Il cavaliere oscuro", Some("The Dark Knight")),
+            "The Dark Knight"
+        );
+        assert_eq!(
+            first_title_segment("Resident Evil: Welcome to Raccoon City"),
+            Some("Resident Evil".to_string())
+        );
     }
 }

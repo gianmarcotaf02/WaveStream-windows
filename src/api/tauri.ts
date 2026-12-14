@@ -411,6 +411,33 @@ export interface SerieAMatch {
   away_score: number | null;
 }
 
+export interface MatchIncident {
+  incident_type: string;
+  time: number | null;
+  is_home: boolean;
+  player: string | null;
+  player_in: string | null;
+  player_out: string | null;
+  assist: string | null;
+  card_type: string | null;
+  text: string | null;
+}
+
+export interface LineupPlayer {
+  name: string;
+  shirt_number: number | null;
+  substitute: boolean;
+}
+
+export interface SerieATabellino {
+  incidents: MatchIncident[];
+  home_formation: string | null;
+  away_formation: string | null;
+  home_players: LineupPlayer[];
+  away_players: LineupPlayer[];
+  lineups_confirmed: boolean;
+}
+
 export interface PlayerSnapshot {
   paused: boolean;
   position_sec: number;
@@ -462,6 +489,36 @@ export interface HomeData {
   favoriteChannels: Channel[];
   categoriesMovies: Category[];
   categoriesSeries: Category[];
+}
+
+export interface HeroSlideDto {
+  kind: "movie" | "series" | "serie_a";
+  movie: Movie | null;
+  series: Series | null;
+  serieAMatch: SerieAMatch | null;
+  watchProgress: WatchProgress | null;
+  resumeSeason: number | null;
+  resumeEpisode: number | null;
+  isCwDerived: boolean;
+}
+
+export interface TabDataResponse {
+  tab: string;
+  profileId: number | null;
+  playlistId: number | null;
+  heroItems: HeroSlideDto[];
+  trendingMovies: Movie[];
+  trendingSeries: Series[];
+  recommendedMovies: Movie[];
+  recommendedSeries: Series[];
+  continueWatching: WatchProgress[];
+  recentMovies: Movie[];
+  recentSeries: Series[];
+  favoriteChannels: Channel[];
+  categoriesMovies: Category[];
+  categoriesSeries: Category[];
+  watchedMovieIds: number[];
+  watchedSeriesIds: number[];
 }
 
 export interface SearchResults {
@@ -727,6 +784,18 @@ export interface SyncProgressEvent {
   message: string;
 }
 
+export interface LoadingPipelineResult {
+  hasPlaylists: boolean;
+  refreshedPlaylists: number;
+  epgUpdated: boolean;
+  trendingMoviesMatched: number;
+  trendingSeriesMatched: number;
+  enrichedMovies: number;
+  enrichedSeries: number;
+  logosPrefetched: number;
+  serieAMatches: number;
+}
+
 // =========================================================================
 // Typed Tauri API Wrapper
 // =========================================================================
@@ -750,6 +819,10 @@ export const tauriApi = {
   addXtreamPlaylist: (name: string, server: string, username: string, password: string) =>
     invoke<Playlist>("add_xtream_playlist", { name, server, username, password }),
   refreshAllPlaylists: () => invoke<Playlist[]>("refresh_all_playlists"),
+  runLoadingPipeline: (forceRefresh?: boolean) =>
+    invoke<LoadingPipelineResult>("run_loading_pipeline", {
+      forceRefresh: forceRefresh ?? false,
+    }),
   updatePlaylist: (playlist: Playlist) => invoke<Playlist>("update_playlist", { playlist }),
   deletePlaylist: (playlistId: number) => invoke<void>("delete_playlist", { playlistId }),
   getXtreamAccountInfo: (playlistId: number) =>
@@ -757,6 +830,11 @@ export const tauriApi = {
 
   // Home & Catalog
   getHomeData: () => invoke<HomeData>("get_home_data"),
+  getTabData: (tab: "HOME" | "MOVIES" | "SERIES", forceRefresh?: boolean) =>
+    invoke<TabDataResponse>("get_tab_data", {
+      tab,
+      forceRefresh: forceRefresh ?? false,
+    }),
   getCategories: (
     categoryType: CategoryType,
     playlistId?: number,
@@ -779,6 +857,28 @@ export const tauriApi = {
     invoke<SearchResults>("search_global", { query, limitPerType }),
   getSerieAMatches: (dateFrom?: string, dateTo?: string) =>
     invoke<SerieAMatch[]>("get_serie_a_matches", { dateFrom, dateTo }),
+  getSerieAMatchChannels: (params: {
+    homeName: string;
+    homeShortName: string;
+    awayName: string;
+    awayShortName: string;
+  }) =>
+    invoke<Channel[]>("get_serie_a_match_channels", {
+      homeName: params.homeName,
+      homeShortName: params.homeShortName,
+      awayName: params.awayName,
+      awayShortName: params.awayShortName,
+    }),
+  getSerieATabellino: (params: {
+    homeShortName: string;
+    awayShortName: string;
+    utcDateMillis: number;
+  }) =>
+    invoke<SerieATabellino | null>("get_serie_a_tabellino", {
+      homeShortName: params.homeShortName,
+      awayShortName: params.awayShortName,
+      utcDateMillis: params.utcDateMillis,
+    }),
 
   // User Actions
   toggleFavorite: (

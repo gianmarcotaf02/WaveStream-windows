@@ -15,11 +15,11 @@ import {
   CustomGroup,
   Favorite,
   GroupItem,
-  HomeData,
   Movie,
   Profile,
   SerieAMatch,
   Series,
+  TabDataResponse,
   WatchProgress,
   tauriApi,
 } from "../../api/tauri";
@@ -36,8 +36,10 @@ import {
   WindowTitleBar,
 } from "../../components";
 import { MainTab, NavProps } from "../../navigation/routes";
+import { HeroAmbientBackdrop } from "./HeroAmbientBackdrop";
 import { HeroCarousel, HeroSlide } from "./HeroCarousel";
 import { MiniTopBar } from "./MiniTopBar";
+import { SerieAMatchCenterDialog } from "./SerieAMatchCenterDialog";
 
 export interface MainScreenProps {
   nav: NavProps;
@@ -47,13 +49,15 @@ export interface MainScreenProps {
 function tmdbPoster(path: string | null | undefined): string | null {
   if (!path) return null;
   if (path.startsWith("http")) return path;
-  return `https://image.tmdb.org/t/p/w342${path}`;
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  return `https://image.tmdb.org/t/p/w342${normalized}`;
 }
 
 function tmdbBackdrop(path: string | null | undefined): string | null {
   if (!path) return null;
   if (path.startsWith("http")) return path;
-  return `https://image.tmdb.org/t/p/w780${path}`;
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  return `https://image.tmdb.org/t/p/w780${normalized}`;
 }
 
 function movieToCard(m: Movie, favSet: Set<string>, watchedSet: Set<string>): CarouselItemData {
@@ -113,12 +117,10 @@ export const MainScreen: React.FC<MainScreenProps> = ({
   initialTab = "HOME",
 }) => {
   const [selectedTab, setSelectedTab] = useState<MainTab>(initialTab);
+  const [heroSlideIndex, setHeroSlideIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<Profile | null>(null);
-  const [homeData, setHomeData] = useState<HomeData | null>(null);
-  const [allMovies, setAllMovies] = useState<Movie[]>([]);
-  const [allSeries, setAllSeries] = useState<Series[]>([]);
-  const [serieAMatches, setSerieAMatches] = useState<SerieAMatch[]>([]);
+  const [tabCache, setTabCache] = useState<Partial<Record<"HOME" | "MOVIES" | "SERIES", TabDataResponse>>>({});
   const [favorites, setFavorites] = useState<Favorite[]>([]);
   const [history, setHistory] = useState<WatchProgress[]>([]);
   const [groups, setGroups] = useState<CustomGroup[]>([]);
@@ -138,49 +140,51 @@ export const MainScreen: React.FC<MainScreenProps> = ({
   const [addToListTarget, setAddToListTarget] = useState<HeroSlide | null>(
     null
   );
+  const [selectedSerieAMatch, setSelectedSerieAMatch] =
+    useState<SerieAMatch | null>(null);
 
   useEffect(() => {
     setSelectedTab(initialTab);
   }, [initialTab]);
+
+  const activeBackendTab: "HOME" | "MOVIES" | "SERIES" =
+    selectedTab === "MOVIES"
+      ? "MOVIES"
+      : selectedTab === "SERIES"
+        ? "SERIES"
+        : "HOME";
+
+  const homeData = tabCache[activeBackendTab] ?? tabCache.HOME ?? null;
 
   const loadAllData = useCallback(async () => {
     try {
       const [
         prefs,
         profiles,
-        home,
-        movies,
-        series,
+        tabResp,
         favs,
         hist,
         customGroups,
-        matches,
       ] = await Promise.all([
         tauriApi.getPrefs(),
         tauriApi.getProfiles(),
-        tauriApi.getHomeData(),
-        tauriApi.getMovies(undefined, undefined, 80, 0),
-        tauriApi.getSeries(undefined, undefined, 80, 0),
+        tauriApi.getTabData(activeBackendTab, false),
         tauriApi.getFavorites(),
         tauriApi.getHistory(),
         tauriApi.getCustomGroups(),
-        tauriApi.getSerieAMatches().catch(() => [] as SerieAMatch[]),
       ]);
 
       const activeProf =
-        profiles.find((p) => p.id === (home.profileId ?? prefs.currentProfileId)) ??
+        profiles.find((p) => p.id === (tabResp.profileId ?? prefs.currentProfileId)) ??
         profiles.find((p) => p.isLastUsed) ??
         profiles[0] ??
         null;
 
       setProfile(activeProf);
-      setHomeData(home);
-      setAllMovies(movies);
-      setAllSeries(series);
+      setTabCache((prev) => ({ ...prev, [activeBackendTab]: tabResp }));
       setFavorites(favs);
       setHistory(hist);
       setGroups(customGroups);
-      setSerieAMatches(matches);
 
       if (customGroups.length > 0 && selectedGroupId === null) {
         setSelectedGroupId(customGroups[0].id);
@@ -190,7 +194,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [selectedGroupId]);
+  }, [activeBackendTab, selectedGroupId]);
 
   useEffect(() => {
     loadAllData();
@@ -235,51 +239,55 @@ export const MainScreen: React.FC<MainScreenProps> = ({
 
   const movieMap = useMemo(() => {
     const m = new Map<number, Movie>();
-    for (const item of [...(homeData?.recentMovies ?? []), ...allMovies]) {
-      m.set(item.id, item);
+    for (const tabVal of Object.values(tabCache)) {
+      if (!tabVal) continue;
+      for (const item of [
+        ...tabVal.recentMovies,
+        ...tabVal.trendingMovies,
+        ...tabVal.recommendedMovies,
+      ]) {
+        m.set(item.id, item);
+      }
+      for (const slide of tabVal.heroItems) {
+        if (slide.movie) m.set(slide.movie.id, slide.movie);
+      }
     }
     return m;
-  }, [homeData?.recentMovies, allMovies]);
+  }, [tabCache]);
 
   const seriesMap = useMemo(() => {
     const m = new Map<number, Series>();
-    for (const item of [...(homeData?.recentSeries ?? []), ...allSeries]) {
-      m.set(item.id, item);
-    }
-    return m;
-  }, [homeData?.recentSeries, allSeries]);
-
-  // Hero slides per tab
-  const heroSlides: HeroSlide[] = useMemo(() => {
-    const recentM = homeData?.recentMovies ?? allMovies;
-    const recentS = homeData?.recentSeries ?? allSeries;
-
-    if (selectedTab === "MOVIES") {
-      return recentM.slice(0, 6).map((movie) => ({ kind: "movie", movie }));
-    }
-    if (selectedTab === "SERIES") {
-      return recentS.slice(0, 6).map((series) => ({ kind: "series", series }));
-    }
-
-    const combined: HeroSlide[] = [];
-    const maxVod = 5;
-    for (let i = 0; i < maxVod; i++) {
-      if (recentM[i]) combined.push({ kind: "movie", movie: recentM[i] });
-      if (recentS[i] && combined.length < maxVod) {
-        combined.push({ kind: "series", series: recentS[i] });
+    for (const tabVal of Object.values(tabCache)) {
+      if (!tabVal) continue;
+      for (const item of [
+        ...tabVal.recentSeries,
+        ...tabVal.trendingSeries,
+        ...tabVal.recommendedSeries,
+      ]) {
+        m.set(item.id, item);
+      }
+      for (const slide of tabVal.heroItems) {
+        if (slide.series) m.set(slide.series.id, slide.series);
       }
     }
+    return m;
+  }, [tabCache]);
 
-    // Add up to 2 upcoming/live Serie A matches
-    const activeMatches = serieAMatches
-      .filter((m) => m.status !== "FINISHED")
-      .slice(0, 2);
-    for (const match of activeMatches) {
-      combined.push({ kind: "serieA", match });
+  // Hero slides per tab direttamente dal backend get_tab_data
+  const heroSlides: HeroSlide[] = useMemo(() => {
+    const items = homeData?.heroItems ?? [];
+    const slides: HeroSlide[] = [];
+    for (const s of items) {
+      if (s.kind === "serie_a" && s.serieAMatch) {
+        slides.push({ kind: "serieA", match: s.serieAMatch });
+      } else if (s.kind === "movie" && s.movie) {
+        slides.push({ kind: "movie", movie: s.movie });
+      } else if (s.kind === "series" && s.series) {
+        slides.push({ kind: "series", series: s.series });
+      }
     }
-
-    return combined;
-  }, [selectedTab, homeData, allMovies, allSeries, serieAMatches]);
+    return slides;
+  }, [homeData?.heroItems]);
 
   // Continue Watching items
   const continueWatchingItems: ContinueWatchingItemData[] = useMemo(() => {
@@ -323,20 +331,18 @@ export const MainScreen: React.FC<MainScreenProps> = ({
       });
   }, [homeData?.continueWatching, movieMap, seriesMap]);
 
-  // Top 10 Movies & Series
+  // Top 10 Movies & Series reali da trendingMovies / trendingSeries
   const top10Movies = useMemo(() => {
-    return [...allMovies]
-      .sort((a, b) => (b.tmdbPopularity ?? 0) - (a.tmdbPopularity ?? 0))
+    return (homeData?.trendingMovies ?? [])
       .slice(0, 10)
       .map((m) => movieToCard(m, favoriteKeys, watchedKeys));
-  }, [allMovies, favoriteKeys, watchedKeys]);
+  }, [homeData?.trendingMovies, favoriteKeys, watchedKeys]);
 
   const top10Series = useMemo(() => {
-    return [...allSeries]
-      .sort((a, b) => (b.tmdbPopularity ?? 0) - (a.tmdbPopularity ?? 0))
+    return (homeData?.trendingSeries ?? [])
       .slice(0, 10)
       .map((s) => seriesToCard(s, favoriteKeys, watchedKeys));
-  }, [allSeries, favoriteKeys, watchedKeys]);
+  }, [homeData?.trendingSeries, favoriteKeys, watchedKeys]);
 
   // Handlers
   const handleCarouselItemClick = (item: CarouselItemData) => {
@@ -547,6 +553,15 @@ export const MainScreen: React.FC<MainScreenProps> = ({
     >
       <AuroraBackground />
 
+      {!loading &&
+        (selectedTab === "HOME" ||
+          selectedTab === "MOVIES" ||
+          selectedTab === "SERIES") && (
+          <HeroAmbientBackdrop
+            slide={heroSlides[heroSlideIndex] ?? heroSlides[0] ?? null}
+          />
+        )}
+
       <div style={{ position: "relative", zIndex: 45 }}>
         <WindowTitleBar />
       </div>
@@ -564,7 +579,10 @@ export const MainScreen: React.FC<MainScreenProps> = ({
         <MiniTopBar
           profileName={profile?.name ?? ""}
           selectedTab={selectedTab}
-          onTabSelected={setSelectedTab}
+          onTabSelected={(tab) => {
+            setHeroSlideIndex(0);
+            setSelectedTab(tab);
+          }}
           nav={nav}
         />
 
@@ -578,6 +596,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
               selectedTab === "SERIES") && (
               <HeroCarousel
                 slides={heroSlides}
+                tabKey={selectedTab}
                 favoriteKeys={favoriteKeys}
                 watchedKeys={watchedKeys}
                 progressMap={progressMap}
@@ -585,6 +604,8 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                 onToggleFavorite={handleToggleFavoriteHero}
                 onToggleWatched={handleToggleWatchedHero}
                 onOpenListsDialog={(slide) => setAddToListTarget(slide)}
+                onActiveSlideChange={setHeroSlideIndex}
+                onOpenSerieAMatchCenter={setSelectedSerieAMatch}
               />
             )}
 
@@ -1697,6 +1718,14 @@ export const MainScreen: React.FC<MainScreenProps> = ({
           </button>
         </div>
       </GlassDialog>
+
+      {selectedSerieAMatch && (
+        <SerieAMatchCenterDialog
+          match={selectedSerieAMatch}
+          nav={nav}
+          onClose={() => setSelectedSerieAMatch(null)}
+        />
+      )}
     </div>
   );
 };

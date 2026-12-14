@@ -56,31 +56,32 @@ export const LoadingScreen: React.FC<LoadingScreenProps> = ({ nav }) => {
   const runSync = async () => {
     if (completedRef.current) return;
     setError(null);
-    setPercent(8);
-    setStageMessage("Sincronizzazione playlist in corso...");
+    setPercent(5);
+    setStageMessage("Preparazione catalogo...");
 
     let unlisten: (() => void) | undefined;
     try {
       unlisten = await tauriApi.onSyncProgress((ev: SyncProgressEvent) => {
         if (ev.playlistName) {
           setPlaylistLabel(ev.playlistName);
+        } else if (ev.stage !== "playlists") {
+          setPlaylistLabel(null);
         }
         if (ev.message) {
           setStageMessage(ev.message);
         }
         if (typeof ev.percent === "number") {
-          setPercent((prev) => Math.max(prev, Math.min(92, ev.percent)));
+          setPercent((prev) => Math.max(prev, Math.min(100, ev.percent)));
         }
       });
 
-      await tauriApi.refreshAllPlaylists();
-      setPercent(94);
-      setStageMessage("Aggiornamento guida TV (EPG)...");
-
-      try {
-        await tauriApi.refreshEpg(undefined, false);
-      } catch {
-        // EPG is optional; don't block startup if EPG fails
+      const res = await tauriApi.runLoadingPipeline(false);
+      if (!res.hasPlaylists) {
+        if (!completedRef.current) {
+          completedRef.current = true;
+          nav.replace({ name: "setup" });
+        }
+        return;
       }
 
       setPercent(100);

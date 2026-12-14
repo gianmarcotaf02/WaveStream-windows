@@ -1044,6 +1044,97 @@ impl Database {
         })
     }
 
+    pub fn update_movie_logo(
+        &self,
+        movie_id: i64,
+        logo_path: Option<&str>,
+        logo_options_json: Option<&str>,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE movies SET tmdbLogoPath = ?1, tmdbLogoOptionsJson = ?2 WHERE id = ?3",
+                params![logo_path, logo_options_json, movie_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn clear_movie_trending(&self) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE movies SET trendingCategory = NULL, tmdbPopularity = NULL WHERE trendingCategory IS NOT NULL",
+                [],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_movie_trending(
+        &self,
+        movie_id: i64,
+        trending_category: &str,
+        popularity: f32,
+        tmdb_id: Option<i32>,
+        poster_path: Option<&str>,
+        backdrop_path: Option<&str>,
+        vote_average: Option<f32>,
+        overview: Option<&str>,
+        release_date: Option<&str>,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE movies SET
+                 trendingCategory = ?1,
+                 tmdbPopularity = ?2,
+                 tmdbId = COALESCE(?3, tmdbId),
+                 tmdbPosterPath = COALESCE(?4, tmdbPosterPath),
+                 tmdbBackdropPath = COALESCE(?5, tmdbBackdropPath),
+                 tmdbVoteAverage = COALESCE(?6, tmdbVoteAverage),
+                 tmdbOverview = COALESCE(?7, tmdbOverview),
+                 tmdbReleaseDate = COALESCE(?8, tmdbReleaseDate)
+                 WHERE id = ?9",
+                params![
+                    trending_category,
+                    popularity as f64,
+                    tmdb_id,
+                    poster_path,
+                    backdrop_path,
+                    vote_average.map(|v| v as f64),
+                    overview,
+                    release_date,
+                    movie_id,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn get_trending_movies(&self, limit: usize) -> Result<Vec<Movie>> {
+        self.with_conn(|conn| {
+            let sql = format!(
+                "SELECT {MOVIE_COLS} FROM movies
+                 WHERE isHidden = 0 AND trendingCategory IS NOT NULL
+                 ORDER BY COALESCE(tmdbPopularity, 0) DESC, addedAt DESC LIMIT ?1"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![limit as i64], row_to_movie)?;
+            rows.collect()
+        })
+    }
+
+    pub fn get_fully_enriched_movies(&self, limit: usize) -> Result<Vec<Movie>> {
+        self.with_conn(|conn| {
+            let sql = format!(
+                "SELECT {MOVIE_COLS} FROM movies
+                 WHERE isHidden = 0 AND tmdbBackdropPath IS NOT NULL AND tmdbOverview IS NOT NULL
+                 ORDER BY COALESCE(tmdbPopularity, 0) DESC, COALESCE(tmdbVoteAverage, 0) DESC LIMIT ?1"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![limit as i64], row_to_movie)?;
+            rows.collect()
+        })
+    }
+
     pub fn set_movie_hidden(&self, id: i64, is_hidden: bool) -> Result<()> {
         self.with_conn(|conn| {
             conn.execute(
@@ -1343,6 +1434,167 @@ impl Database {
         self.with_conn(|conn| {
             let sql = format!("SELECT {SERIES_COLS} FROM series WHERE id = ?1");
             conn.query_row(&sql, params![id], row_to_series).optional()
+        })
+    }
+
+    pub fn update_series_tmdb(&self, s: &Series) -> Result<()> {
+        let now = now_millis();
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE series SET tmdbId = ?1, tmdbImdbId = ?2, tmdbPosterPath = ?3, tmdbBackdropPath = ?4,
+                 tmdbName = ?5, tmdbOriginalName = ?6, tmdbOverview = ?7, tmdbFirstAirDate = ?8,
+                 tmdbVoteAverage = ?9, tmdbVoteCount = ?10, tmdbPopularity = ?11, tmdbGenres = ?12,
+                 tmdbNumberOfSeasons = ?13, tmdbNumberOfEpisodes = ?14, tmdbCast = ?15,
+                 tmdbCastJson = ?16, tmdbCrewJson = ?17, tmdbStatus = ?18, tmdbTrailerKey = ?19,
+                 tmdbAgeRating = ?20, tmdbAgeRatingCheckedAt = ?21, tmdbLogoPath = ?22,
+                 tmdbLogoOptionsJson = ?23, tmdbLastFetchAt = ?24
+                 WHERE id = ?25",
+                params![
+                    s.tmdb_id,
+                    s.tmdb_imdb_id,
+                    s.tmdb_poster_path,
+                    s.tmdb_backdrop_path,
+                    s.tmdb_name,
+                    s.tmdb_original_name,
+                    s.tmdb_overview,
+                    s.tmdb_first_air_date,
+                    s.tmdb_vote_average.map(|v| v as f64),
+                    s.tmdb_vote_count,
+                    s.tmdb_popularity.map(|v| v as f64),
+                    s.tmdb_genres,
+                    s.tmdb_number_of_seasons,
+                    s.tmdb_number_of_episodes,
+                    s.tmdb_cast,
+                    s.tmdb_cast_json,
+                    s.tmdb_crew_json,
+                    s.tmdb_status,
+                    s.tmdb_trailer_key,
+                    s.tmdb_age_rating,
+                    s.tmdb_age_rating_checked_at,
+                    s.tmdb_logo_path,
+                    s.tmdb_logo_options_json,
+                    s.tmdb_last_fetch_at.unwrap_or(now),
+                    s.id,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_series_omdb(
+        &self,
+        series_id: i64,
+        imdb_rating: Option<&str>,
+        rotten_tomatoes: Option<i32>,
+        metacritic: Option<i32>,
+        audience_score: Option<i32>,
+    ) -> Result<()> {
+        let now = now_millis();
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE series SET omdbImdbRating = ?1, omdbRottenTomatoesScore = ?2,
+                 omdbMetacriticScore = ?3, omdbAudienceScore = ?4, omdbLastFetchAt = ?5 WHERE id = ?6",
+                params![
+                    imdb_rating,
+                    rotten_tomatoes,
+                    metacritic,
+                    audience_score,
+                    now,
+                    series_id,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_series_logo(
+        &self,
+        series_id: i64,
+        logo_path: Option<&str>,
+        logo_options_json: Option<&str>,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE series SET tmdbLogoPath = ?1, tmdbLogoOptionsJson = ?2 WHERE id = ?3",
+                params![logo_path, logo_options_json, series_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn clear_series_trending(&self) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE series SET trendingCategory = NULL, tmdbPopularity = NULL WHERE trendingCategory IS NOT NULL",
+                [],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn update_series_trending(
+        &self,
+        series_id: i64,
+        trending_category: &str,
+        popularity: f32,
+        tmdb_id: Option<i32>,
+        poster_path: Option<&str>,
+        backdrop_path: Option<&str>,
+        vote_average: Option<f32>,
+        overview: Option<&str>,
+        first_air_date: Option<&str>,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE series SET
+                 trendingCategory = ?1,
+                 tmdbPopularity = ?2,
+                 tmdbId = COALESCE(?3, tmdbId),
+                 tmdbPosterPath = COALESCE(?4, tmdbPosterPath),
+                 tmdbBackdropPath = COALESCE(?5, tmdbBackdropPath),
+                 tmdbVoteAverage = COALESCE(?6, tmdbVoteAverage),
+                 tmdbOverview = COALESCE(?7, tmdbOverview),
+                 tmdbFirstAirDate = COALESCE(?8, tmdbFirstAirDate)
+                 WHERE id = ?9",
+                params![
+                    trending_category,
+                    popularity as f64,
+                    tmdb_id,
+                    poster_path,
+                    backdrop_path,
+                    vote_average.map(|v| v as f64),
+                    overview,
+                    first_air_date,
+                    series_id,
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn get_trending_series(&self, limit: usize) -> Result<Vec<Series>> {
+        self.with_conn(|conn| {
+            let sql = format!(
+                "SELECT {SERIES_COLS} FROM series
+                 WHERE isHidden = 0 AND trendingCategory IS NOT NULL
+                 ORDER BY COALESCE(tmdbPopularity, 0) DESC, addedAt DESC LIMIT ?1"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![limit as i64], row_to_series)?;
+            rows.collect()
+        })
+    }
+
+    pub fn get_fully_enriched_series(&self, limit: usize) -> Result<Vec<Series>> {
+        self.with_conn(|conn| {
+            let sql = format!(
+                "SELECT {SERIES_COLS} FROM series
+                 WHERE isHidden = 0 AND tmdbBackdropPath IS NOT NULL AND tmdbOverview IS NOT NULL
+                 ORDER BY COALESCE(tmdbPopularity, 0) DESC, COALESCE(tmdbVoteAverage, 0) DESC LIMIT ?1"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![limit as i64], row_to_series)?;
+            rows.collect()
         })
     }
 
@@ -2563,6 +2815,111 @@ impl Database {
         })
     }
 
+    pub fn clear_serie_a_team_channels(&self, team_tla: &str) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM serie_a_team_channels WHERE teamTla = ?1",
+                params![team_tla],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn delete_old_serie_a_matches(&self, before_ms: i64) -> Result<usize> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM serie_a_matches WHERE utcDateMillis < ?1",
+                params![before_ms],
+            )
+        })
+    }
+
+    pub fn get_serie_a_matches_window(&self, from_ms: i64, to_ms: i64) -> Result<Vec<SerieAMatch>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, utcDateMillis, status, matchday, homeName, homeShortName, homeTla, homeCrest, awayName, awayShortName, awayTla, awayCrest, homeScore, awayScore, lastUpdated
+                 FROM serie_a_matches
+                 WHERE utcDateMillis BETWEEN ?1 AND ?2
+                 ORDER BY utcDateMillis ASC",
+            )?;
+            let rows = stmt.query_map(params![from_ms, to_ms], |row| {
+                Ok(SerieAMatch {
+                    id: row.get(0)?,
+                    utc_date_millis: row.get(1)?,
+                    status: row.get(2)?,
+                    matchday: row.get(3)?,
+                    home_name: row.get(4)?,
+                    home_short_name: row.get(5)?,
+                    home_tla: row.get(6)?,
+                    home_crest: row.get(7)?,
+                    away_name: row.get(8)?,
+                    away_short_name: row.get(9)?,
+                    away_tla: row.get(10)?,
+                    away_crest: row.get(11)?,
+                    home_score: row.get(12)?,
+                    away_score: row.get(13)?,
+                    last_updated: row.get(14)?,
+                })
+            })?;
+            rows.collect()
+        })
+    }
+
+    pub fn get_dazn_event_channels(&self) -> Result<Vec<Channel>> {
+        self.with_conn(|conn| {
+            let mut stmt = conn.prepare(
+                "SELECT id, playlistId, name, streamUrl, logoUrl, category, categoryId, xtreamStreamId, xtreamEpgChannelId, streamType, containerExtension, hasCatchup, catchupDays, catchupSource, displayOrder, isHidden, addedAt
+                 FROM channels
+                 WHERE isHidden = 0
+                   AND LOWER(name) LIKE '%dazn 1%'
+                   AND LOWER(name) NOT GLOB '*dazn 1[0-9]*'
+                   AND (LOWER(category) LIKE '%dazn hermes%' OR LOWER(category) LIKE '%dazn kali%')
+                 ORDER BY name ASC",
+            )?;
+            let rows = stmt.query_map([], row_to_channel)?;
+            rows.collect()
+        })
+    }
+
+    pub fn get_channels_fingerprint(&self) -> Result<String> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*), COALESCE(MAX(id), 0), COALESCE(SUM(LENGTH(name)), 0) FROM channels WHERE isHidden = 0",
+                [],
+                |row| {
+                    let count: i64 = row.get(0)?;
+                    let max_id: i64 = row.get(1)?;
+                    let len_sum: i64 = row.get(2)?;
+                    Ok(format!("{count}|{max_id}|{len_sum}"))
+                },
+            )
+        })
+    }
+
+    pub fn get_channels_by_stream_urls(&self, urls: &[String]) -> Result<Vec<Channel>> {
+        if urls.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.with_conn(|conn| {
+            let mut result = Vec::new();
+            for chunk in urls.chunks(400) {
+                let placeholders: Vec<String> =
+                    (1..=chunk.len()).map(|i| format!("?{i}")).collect();
+                let sql = format!(
+                    "SELECT id, playlistId, name, streamUrl, logoUrl, category, categoryId, xtreamStreamId, xtreamEpgChannelId, streamType, containerExtension, hasCatchup, catchupDays, catchupSource, displayOrder, isHidden, addedAt
+                     FROM channels WHERE isHidden = 0 AND streamUrl IN ({})",
+                    placeholders.join(",")
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(chunk.iter()))?;
+                while let Some(row) = rows.next()? {
+                    result.push(row_to_channel(row)?);
+                }
+            }
+            Ok(result)
+        })
+    }
+
     // =========================================================================
     // Global FTS5 Search
     // =========================================================================
@@ -2888,5 +3245,158 @@ mod tests {
         assert!(WatchProgress::compute_is_completed(960_000, 1_000_000));
         // <= 6 min remaining -> auto completed
         assert!(WatchProgress::compute_is_completed(6_900_000, 7_200_000));
+    }
+
+    #[test]
+    fn series_tmdb_omdb_trending_and_serie_a_channels_dao() {
+        let db = Database::open_in_memory().unwrap();
+        let pl_id = db
+            .insert_playlist(&Playlist {
+                id: 0,
+                name: "Test".to_string(),
+                playlist_type: "xtream".to_string(),
+                url: "http://example.com".to_string(),
+                username: None,
+                password: None,
+                epg_url: None,
+                is_enabled: true,
+                last_updated: 0,
+                channel_count: 0,
+                movie_count: 0,
+                series_count: 0,
+                created_at: 1000,
+            })
+            .unwrap();
+
+        let s_ids = db
+            .insert_series_batch(&[Series {
+                id: 0,
+                playlist_id: pl_id,
+                name: "Breaking Bad".to_string(),
+                logo_url: None,
+                category: Some("Drama".to_string()),
+                category_id: None,
+                xtream_series_id: None,
+                xtream_plot: None,
+                xtream_backdrop_url: None,
+                xtream_cast: None,
+                xtream_director: None,
+                xtream_genre: None,
+                xtream_rating: None,
+                tmdb_id: None,
+                tmdb_imdb_id: None,
+                tmdb_poster_path: None,
+                tmdb_backdrop_path: None,
+                tmdb_name: None,
+                tmdb_original_name: None,
+                tmdb_overview: None,
+                tmdb_first_air_date: None,
+                tmdb_vote_average: None,
+                tmdb_vote_count: None,
+                tmdb_popularity: None,
+                tmdb_genres: None,
+                tmdb_number_of_seasons: None,
+                tmdb_number_of_episodes: None,
+                tmdb_cast: None,
+                tmdb_cast_json: None,
+                tmdb_crew_json: None,
+                tmdb_status: None,
+                tmdb_trailer_key: None,
+                tmdb_age_rating: None,
+                tmdb_age_rating_checked_at: None,
+                tmdb_logo_path: None,
+                tmdb_logo_options_json: None,
+                season_count: 5,
+                episode_count: 62,
+                is_hidden: false,
+                added_at: 1000,
+                tmdb_last_fetch_at: None,
+                playlist_order: 0,
+                year: Some(2008),
+                latest_episode_added_at: None,
+                latest_episode_season: None,
+                latest_episode_number: None,
+                episodes_last_fetched_at: None,
+                omdb_imdb_rating: None,
+                omdb_rotten_tomatoes_score: None,
+                omdb_metacritic_score: None,
+                omdb_audience_score: None,
+                omdb_last_fetch_at: None,
+                trending_category: None,
+            }])
+            .unwrap();
+
+        let mut s = db.get_series_by_id(s_ids[0]).unwrap().unwrap();
+        s.tmdb_id = Some(1396);
+        s.tmdb_imdb_id = Some("tt0903747".to_string());
+        s.tmdb_original_name = Some("Breaking Bad".to_string());
+        s.tmdb_logo_path = Some("/bb_logo.png".to_string());
+        db.update_series_tmdb(&s).unwrap();
+        db.update_series_omdb(s.id, Some("9.5"), Some(96), Some(87), Some(98))
+            .unwrap();
+        db.update_series_trending(
+            s.id,
+            "Serie Popolari",
+            999.0,
+            Some(1396),
+            Some("/p.jpg"),
+            Some("/b.jpg"),
+            Some(8.9),
+            Some("Overview"),
+            Some("2008-01-20"),
+        )
+        .unwrap();
+
+        let loaded = db.get_series_by_id(s.id).unwrap().unwrap();
+        assert_eq!(loaded.tmdb_id, Some(1396));
+        assert_eq!(loaded.omdb_imdb_rating.as_deref(), Some("9.5"));
+        assert_eq!(loaded.omdb_audience_score, Some(98));
+        assert_eq!(db.get_trending_series(10).unwrap().len(), 1);
+
+        db.insert_channels_batch(&[
+            Channel {
+                id: 0,
+                playlist_id: pl_id,
+                name: "DAZN 1 HD".to_string(),
+                stream_url: "http://stream/dazn1".to_string(),
+                logo_url: None,
+                category: Some("DAZN Hermes".to_string()),
+                category_id: None,
+                xtream_stream_id: None,
+                xtream_epg_channel_id: None,
+                stream_type: StreamType::Live,
+                container_extension: None,
+                has_catchup: false,
+                catchup_days: 0,
+                catchup_source: None,
+                display_order: 0,
+                is_hidden: false,
+                added_at: 1000,
+            },
+            Channel {
+                id: 0,
+                playlist_id: pl_id,
+                name: "DAZN 10".to_string(),
+                stream_url: "http://stream/dazn10".to_string(),
+                logo_url: None,
+                category: Some("DAZN Hermes".to_string()),
+                category_id: None,
+                xtream_stream_id: None,
+                xtream_epg_channel_id: None,
+                stream_type: StreamType::Live,
+                container_extension: None,
+                has_catchup: false,
+                catchup_days: 0,
+                catchup_source: None,
+                display_order: 1,
+                is_hidden: false,
+                added_at: 1000,
+            },
+        ])
+        .unwrap();
+        let dazn1 = db.get_dazn_event_channels().unwrap();
+        assert_eq!(dazn1.len(), 1);
+        assert_eq!(dazn1[0].name, "DAZN 1 HD");
+        assert!(db.get_channels_fingerprint().unwrap().starts_with("2|"));
     }
 }

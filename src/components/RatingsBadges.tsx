@@ -17,7 +17,6 @@ interface RatingEntry {
   iconSrc: string;
   value: string;
   label: string;
-  muted?: boolean;
 }
 
 export const RatingsBadges: React.FC<RatingsBadgesProps> = ({
@@ -43,30 +42,33 @@ export const RatingsBadges: React.FC<RatingsBadgesProps> = ({
   } else if (showImdbNA) {
     entries.push({
       key: "imdb-na",
-      iconSrc: "/images/imdb_logo.png",
+      iconSrc: "/images/imdb_na.png",
       value: "N/A",
       label: "IMDb",
-      muted: true,
     });
   }
 
   if (rottenTomatoesScore != null) {
     entries.push({
       key: "rt",
-      iconSrc: "/images/rotten_tomatoes_logo.png",
+      iconSrc:
+        rottenTomatoesScore >= 60
+          ? "/images/rotten_tomatoes_logo.png"
+          : "/images/rotten_tomatoes_rotten.png",
       value: `${rottenTomatoesScore}%`,
-      label: "Tomatometer",
-      muted: rottenTomatoesScore < 60,
+      label: "Tomatometer®",
     });
   }
 
   if (audienceScore != null) {
     entries.push({
       key: "audience",
-      iconSrc: "/images/rotten_tomatoes_logo.png",
+      iconSrc:
+        audienceScore >= 60
+          ? "/images/popcornmeter_fresh.png"
+          : "/images/popcornmeter_rotten.png",
       value: `${audienceScore}%`,
-      label: "Popcornmeter",
-      muted: audienceScore < 60,
+      label: "Popcornmeter®",
     });
   }
 
@@ -98,6 +100,7 @@ export const RatingsBadges: React.FC<RatingsBadgesProps> = ({
           display: "flex",
           flexWrap: "wrap",
           alignItems: "center",
+          justifyContent: "center",
           gap: 8,
           padding: "4px 0",
           ...style,
@@ -124,8 +127,6 @@ export const RatingsBadges: React.FC<RatingsBadgesProps> = ({
                 width: 18,
                 height: 18,
                 objectFit: "contain",
-                opacity: entry.muted ? 0.55 : 1,
-                filter: entry.muted ? "grayscale(0.7)" : undefined,
               }}
             />
             <span
@@ -133,9 +134,7 @@ export const RatingsBadges: React.FC<RatingsBadgesProps> = ({
                 fontFamily: "var(--font-display)",
                 fontSize: 13,
                 fontWeight: 700,
-                color: entry.muted
-                  ? "var(--text-tertiary)"
-                  : "var(--text-primary)",
+                color: "var(--text-primary)",
                 whiteSpace: "nowrap",
               }}
             >
@@ -184,8 +183,6 @@ export const RatingsBadges: React.FC<RatingsBadgesProps> = ({
                 width: 24,
                 height: 24,
                 objectFit: "contain",
-                opacity: entry.muted ? 0.55 : 1,
-                filter: entry.muted ? "grayscale(0.7)" : undefined,
               }}
             />
             <span
@@ -193,9 +190,7 @@ export const RatingsBadges: React.FC<RatingsBadgesProps> = ({
                 fontFamily: "var(--font-display)",
                 fontSize: 13,
                 fontWeight: 700,
-                color: entry.muted
-                  ? "var(--text-tertiary)"
-                  : "var(--text-primary)",
+                color: "var(--text-primary)",
                 whiteSpace: "nowrap",
               }}
             >

@@ -370,6 +370,162 @@ pub fn get_channels(
     Ok(all.into_iter().skip(start).take(len).collect())
 }
 
+const ENRICH_CACHE_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
+fn rating_info_from_movie(movie: &Movie) -> Option<crate::enrichment::ratings::RatingInfo> {
+    let imdb_rating = movie
+        .omdb_imdb_rating
+        .as_deref()
+        .and_then(|s| s.replace(',', ".").parse::<f32>().ok());
+    let info = crate::enrichment::ratings::RatingInfo {
+        imdb_rating,
+        imdb_votes: None,
+        imdb_id: movie.tmdb_imdb_id.clone(),
+        rotten_tomatoes_score: movie.omdb_rotten_tomatoes_score,
+        audience_score: movie.omdb_audience_score,
+        metacritic_score: movie.omdb_metacritic_score,
+        rated: None,
+        awards: None,
+        box_office: None,
+    };
+    if info.has_ratings() {
+        Some(info)
+    } else {
+        None
+    }
+}
+
+fn rating_info_from_series(series: &Series) -> Option<crate::enrichment::ratings::RatingInfo> {
+    let imdb_rating = series
+        .omdb_imdb_rating
+        .as_deref()
+        .and_then(|s| s.replace(',', ".").parse::<f32>().ok());
+    let info = crate::enrichment::ratings::RatingInfo {
+        imdb_rating,
+        imdb_votes: None,
+        imdb_id: series.tmdb_imdb_id.clone(),
+        rotten_tomatoes_score: series.omdb_rotten_tomatoes_score,
+        audience_score: series.omdb_audience_score,
+        metacritic_score: series.omdb_metacritic_score,
+        rated: None,
+        awards: None,
+        box_office: None,
+    };
+    if info.has_ratings() {
+        Some(info)
+    } else {
+        None
+    }
+}
+
+fn cached_tmdb_from_movie(movie: &Movie) -> Option<crate::enrichment::tmdb::TmdbMovieDetails> {
+    let tid = movie.tmdb_id? as i64;
+    let cast: Vec<crate::enrichment::tmdb::TmdbCastMember> = movie
+        .tmdb_cast_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    let crew: Vec<crate::enrichment::tmdb::TmdbCrewMember> = movie
+        .tmdb_crew_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    let logo_options: Vec<crate::enrichment::tmdb::TmdbLogoOption> = movie
+        .tmdb_logo_options_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    let genres: Vec<String> = movie
+        .tmdb_genres
+        .as_deref()
+        .map(|g| {
+            g.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(crate::enrichment::tmdb::TmdbMovieDetails {
+        tmdb_id: tid,
+        imdb_id: movie.tmdb_imdb_id.clone(),
+        title: movie.tmdb_title.clone().unwrap_or_else(|| movie.name.clone()),
+        original_title: movie
+            .tmdb_original_title
+            .clone()
+            .unwrap_or_else(|| movie.name.clone()),
+        overview: movie.tmdb_overview.clone(),
+        runtime: movie.tmdb_runtime,
+        poster_path: movie.tmdb_poster_path.clone(),
+        backdrop_path: movie.tmdb_backdrop_path.clone(),
+        logo_path: movie.tmdb_logo_path.clone(),
+        logo_options,
+        vote_average: movie.tmdb_vote_average.unwrap_or(0.0),
+        release_date: movie.tmdb_release_date.clone(),
+        year: movie.year,
+        genres,
+        cast,
+        crew,
+        director: movie.tmdb_director.clone(),
+        trailer_key: movie.tmdb_trailer_key.clone(),
+        certification: movie.tmdb_age_rating.clone(),
+    })
+}
+
+fn cached_tmdb_from_series(series: &Series) -> Option<crate::enrichment::tmdb::TmdbSeriesDetails> {
+    let tid = series.tmdb_id? as i64;
+    let cast: Vec<crate::enrichment::tmdb::TmdbCastMember> = series
+        .tmdb_cast_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    let crew: Vec<crate::enrichment::tmdb::TmdbCrewMember> = series
+        .tmdb_crew_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    let logo_options: Vec<crate::enrichment::tmdb::TmdbLogoOption> = series
+        .tmdb_logo_options_json
+        .as_deref()
+        .and_then(|j| serde_json::from_str(j).ok())
+        .unwrap_or_default();
+    let genres: Vec<String> = series
+        .tmdb_genres
+        .as_deref()
+        .map(|g| {
+            g.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(crate::enrichment::tmdb::TmdbSeriesDetails {
+        tmdb_id: tid,
+        imdb_id: series.tmdb_imdb_id.clone(),
+        name: series.tmdb_name.clone().unwrap_or_else(|| series.name.clone()),
+        original_name: series
+            .tmdb_original_name
+            .clone()
+            .unwrap_or_else(|| series.name.clone()),
+        overview: series.tmdb_overview.clone(),
+        first_air_date: series.tmdb_first_air_date.clone(),
+        year: series.year,
+        poster_path: series.tmdb_poster_path.clone(),
+        backdrop_path: series.tmdb_backdrop_path.clone(),
+        logo_path: series.tmdb_logo_path.clone(),
+        logo_options,
+        vote_average: series.tmdb_vote_average.unwrap_or(0.0),
+        number_of_seasons: series.tmdb_number_of_seasons.unwrap_or(series.season_count),
+        number_of_episodes: series.tmdb_number_of_episodes.unwrap_or(series.episode_count),
+        status: series.tmdb_status.clone(),
+        genres,
+        cast,
+        crew,
+        trailer_key: series.tmdb_trailer_key.clone(),
+        certification: series.tmdb_age_rating.clone(),
+        seasons: Vec::new(),
+    })
+}
+
 #[tauri::command]
 pub async fn get_movie_details(
     state: State<'_, AppState>,
@@ -385,65 +541,129 @@ pub async fn get_movie_details(
         .get_stream_providers_for_movie(movie_id)
         .map_err(|e| e.to_string())?;
 
-    let tmdb_client = state.effective_tmdb();
-    let mut tmdb_id = movie.tmdb_id.map(|id| id as i64);
-    if tmdb_id.is_none() {
-        let query = movie.clean_name.as_deref().unwrap_or(&movie.name);
-        if let Ok(items) = tmdb_client.search_movie(query, movie.year).await {
-            if let Some(first) = items.first() {
-                tmdb_id = Some(first.id);
+    let now = now_millis();
+    let tmdb_fresh = movie.tmdb_id.is_some()
+        && movie
+            .tmdb_last_fetch_at
+            .map(|ts| now - ts < ENRICH_CACHE_TTL_MS)
+            .unwrap_or(false)
+        && movie.tmdb_logo_options_json.is_some()
+        && movie.tmdb_age_rating_checked_at.is_some();
+
+    let tmdb_details = if tmdb_fresh {
+        cached_tmdb_from_movie(&movie)
+    } else {
+        let tmdb_client = state.effective_tmdb();
+        let mut tmdb_id = movie.tmdb_id.map(|id| id as i64);
+        if tmdb_id.is_none() {
+            let query = movie.clean_name.as_deref().unwrap_or(&movie.name);
+            if let Ok(items) = tmdb_client.search_movie(query, movie.year).await {
+                if let Some(first) = items.first() {
+                    tmdb_id = Some(first.id);
+                }
             }
         }
-    }
-
-    let tmdb_details = if let Some(tid) = tmdb_id {
-        tmdb_client.get_movie_details(tid, true).await.ok()
-    } else {
-        None
+        let fetched = if let Some(tid) = tmdb_id {
+            tmdb_client.get_movie_details(tid, true).await.ok()
+        } else {
+            None
+        };
+        if let Some(ref td) = fetched {
+            movie.tmdb_id = Some(td.tmdb_id as i32);
+            movie.tmdb_imdb_id = td.imdb_id.clone();
+            movie.tmdb_title = Some(td.title.clone());
+            movie.tmdb_original_title = Some(td.original_title.clone());
+            movie.tmdb_overview = td.overview.clone();
+            movie.tmdb_poster_path = td.poster_path.clone();
+            movie.tmdb_backdrop_path = td.backdrop_path.clone();
+            movie.tmdb_logo_path = td.logo_path.clone();
+            movie.tmdb_vote_average = Some(td.vote_average);
+            movie.tmdb_release_date = td.release_date.clone();
+            movie.tmdb_runtime = td.runtime;
+            movie.tmdb_director = td.director.clone();
+            movie.tmdb_trailer_key = td.trailer_key.clone();
+            movie.tmdb_age_rating = td.certification.clone();
+            movie.tmdb_age_rating_checked_at = Some(now);
+            movie.tmdb_last_fetch_at = Some(now);
+            movie.tmdb_genres = Some(td.genres.join(", "));
+            let cast_names: Vec<&str> = td.cast.iter().take(8).map(|c| c.name.as_str()).collect();
+            if !cast_names.is_empty() {
+                movie.tmdb_cast = Some(cast_names.join(", "));
+            }
+            movie.tmdb_cast_json = serde_json::to_string(&td.cast).ok();
+            movie.tmdb_crew_json = serde_json::to_string(&td.crew).ok();
+            movie.tmdb_logo_options_json = serde_json::to_string(&td.logo_options).ok();
+            let _ = state.db.update_movie_tmdb(&movie);
+        }
+        fetched
     };
 
-    if let Some(ref td) = tmdb_details {
-        movie.tmdb_id = Some(td.tmdb_id as i32);
-        movie.tmdb_imdb_id = td.imdb_id.clone();
-        movie.tmdb_title = Some(td.title.clone());
-        movie.tmdb_original_title = Some(td.original_title.clone());
-        movie.tmdb_overview = td.overview.clone();
-        movie.tmdb_poster_path = td.poster_path.clone();
-        movie.tmdb_backdrop_path = td.backdrop_path.clone();
-        movie.tmdb_logo_path = td.logo_path.clone();
-        movie.tmdb_vote_average = Some(td.vote_average);
-        movie.tmdb_release_date = td.release_date.clone();
-        movie.tmdb_runtime = td.runtime;
-        movie.tmdb_director = td.director.clone();
-        movie.tmdb_trailer_key = td.trailer_key.clone();
-        movie.tmdb_age_rating = td.certification.clone();
-        movie.tmdb_genres = Some(td.genres.join(", "));
-        movie.tmdb_cast_json = serde_json::to_string(&td.cast).ok();
-        movie.tmdb_crew_json = serde_json::to_string(&td.crew).ok();
-        movie.tmdb_logo_options_json = serde_json::to_string(&td.logo_options).ok();
-        let _ = state.db.update_movie_tmdb(&movie);
-    }
+    let omdb_fresh = movie
+        .omdb_last_fetch_at
+        .map(|ts| now - ts < ENRICH_CACHE_TTL_MS)
+        .unwrap_or(false);
+    let english_title = movie
+        .tmdb_original_title
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| tmdb_details.as_ref().map(|t| t.original_title.as_str()))
+        .unwrap_or(movie.clean_name.as_deref().unwrap_or(&movie.name));
 
-    let ratings = state
-        .effective_ratings()
-        .get_ratings(
-            movie.tmdb_imdb_id.as_deref(),
-            movie.tmdb_title.as_deref().unwrap_or(&movie.name),
-            movie.year,
-            false,
-        )
-        .await;
-
-    if let Some(ref r) = ratings {
-        let imdb_str = r.imdb_rating.map(|v| format!("{v:.1}"));
-        let _ = state.db.update_movie_omdb(
-            movie.id,
-            imdb_str.as_deref(),
-            r.rotten_tomatoes_score,
-            r.metacritic_score,
-            r.audience_score,
-        );
-    }
+    let ratings = if omdb_fresh && movie.omdb_imdb_rating.is_some() {
+        let mut cached = rating_info_from_movie(&movie);
+        if movie.omdb_audience_score.is_none() || movie.omdb_rotten_tomatoes_score.is_none() {
+            if let Some((critics, audience)) = state
+                .effective_ratings()
+                .fetch_rt_scores(english_title, movie.year, false)
+                .await
+            {
+                let new_rt = movie.omdb_rotten_tomatoes_score.or(critics);
+                let new_aud = movie.omdb_audience_score.or(audience);
+                if new_rt != movie.omdb_rotten_tomatoes_score || new_aud != movie.omdb_audience_score {
+                    movie.omdb_rotten_tomatoes_score = new_rt;
+                    movie.omdb_audience_score = new_aud;
+                    let _ = state.db.update_movie_omdb(
+                        movie.id,
+                        movie.omdb_imdb_rating.as_deref(),
+                        new_rt,
+                        movie.omdb_metacritic_score,
+                        new_aud,
+                    );
+                    cached = rating_info_from_movie(&movie);
+                }
+            }
+        }
+        cached
+    } else {
+        let fetched = state
+            .effective_ratings()
+            .get_ratings_with_fallbacks(
+                movie.tmdb_imdb_id.as_deref(),
+                movie.clean_name.as_deref().unwrap_or(&movie.name),
+                Some(english_title),
+                movie.year,
+                false,
+            )
+            .await;
+        if let Some(ref r) = fetched {
+            let imdb_str = r.imdb_rating.map(|v| format!("{v:.1}"));
+            movie.omdb_imdb_rating = imdb_str.clone();
+            movie.omdb_rotten_tomatoes_score = r.rotten_tomatoes_score;
+            movie.omdb_metacritic_score = r.metacritic_score;
+            movie.omdb_audience_score = r.audience_score;
+            movie.omdb_last_fetch_at = Some(now);
+            let _ = state.db.update_movie_omdb(
+                movie.id,
+                imdb_str.as_deref(),
+                r.rotten_tomatoes_score,
+                r.metacritic_score,
+                r.audience_score,
+            );
+        } else {
+            let _ = state.db.update_movie_omdb(movie.id, None, None, None, None);
+        }
+        fetched
+    };
 
     let pid = active_profile_id(&state).ok();
     let watch_progress = if let Some(p) = pid {
@@ -479,7 +699,7 @@ pub async fn get_series_details(
     state: State<'_, AppState>,
     series_id: i64,
 ) -> Result<SeriesDetailsResponse, String> {
-    let series = state
+    let mut series = state
         .db
         .get_series_by_id(series_id)
         .map_err(|e| e.to_string())?
@@ -493,37 +713,129 @@ pub async fn get_series_details(
         .get_episodes_by_series(series_id)
         .map_err(|e| e.to_string())?;
 
-    let tmdb_client = state.effective_tmdb();
-    let mut tmdb_id = series.tmdb_id.map(|id| id as i64);
-    if tmdb_id.is_none() {
-        if let Ok(items) = tmdb_client.search_tv(&series.name, series.year).await {
-            if let Some(first) = items.first() {
-                tmdb_id = Some(first.id);
+    let now = now_millis();
+    let tmdb_fresh = series.tmdb_id.is_some()
+        && series
+            .tmdb_last_fetch_at
+            .map(|ts| now - ts < ENRICH_CACHE_TTL_MS)
+            .unwrap_or(false)
+        && series.tmdb_logo_options_json.is_some()
+        && series.tmdb_age_rating_checked_at.is_some();
+
+    let tmdb_details = if tmdb_fresh {
+        cached_tmdb_from_series(&series)
+    } else {
+        let tmdb_client = state.effective_tmdb();
+        let mut tmdb_id = series.tmdb_id.map(|id| id as i64);
+        if tmdb_id.is_none() {
+            if let Ok(items) = tmdb_client.search_tv(&series.name, series.year).await {
+                if let Some(first) = items.first() {
+                    tmdb_id = Some(first.id);
+                }
             }
         }
-    }
-    let tmdb_details = if let Some(tid) = tmdb_id {
-        tmdb_client.get_series_details(tid, true).await.ok()
-    } else {
-        None
+        let fetched = if let Some(tid) = tmdb_id {
+            tmdb_client.get_series_details(tid, true).await.ok()
+        } else {
+            None
+        };
+        if let Some(ref td) = fetched {
+            series.tmdb_id = Some(td.tmdb_id as i32);
+            series.tmdb_imdb_id = td.imdb_id.clone();
+            series.tmdb_name = Some(td.name.clone());
+            series.tmdb_original_name = Some(td.original_name.clone());
+            series.tmdb_overview = td.overview.clone();
+            series.tmdb_first_air_date = td.first_air_date.clone();
+            series.tmdb_poster_path = td.poster_path.clone();
+            series.tmdb_backdrop_path = td.backdrop_path.clone();
+            series.tmdb_logo_path = td.logo_path.clone();
+            series.tmdb_vote_average = Some(td.vote_average);
+            series.tmdb_number_of_seasons = Some(td.number_of_seasons);
+            series.tmdb_number_of_episodes = Some(td.number_of_episodes);
+            series.tmdb_status = td.status.clone();
+            series.tmdb_trailer_key = td.trailer_key.clone();
+            series.tmdb_age_rating = td.certification.clone();
+            series.tmdb_age_rating_checked_at = Some(now);
+            series.tmdb_last_fetch_at = Some(now);
+            series.tmdb_genres = Some(td.genres.join(", "));
+            let cast_names: Vec<&str> = td.cast.iter().take(8).map(|c| c.name.as_str()).collect();
+            if !cast_names.is_empty() {
+                series.tmdb_cast = Some(cast_names.join(", "));
+            }
+            series.tmdb_cast_json = serde_json::to_string(&td.cast).ok();
+            series.tmdb_crew_json = serde_json::to_string(&td.crew).ok();
+            series.tmdb_logo_options_json = serde_json::to_string(&td.logo_options).ok();
+            let _ = state.db.update_series_tmdb(&series);
+        }
+        fetched
     };
 
-    let imdb_id = tmdb_details
-        .as_ref()
-        .and_then(|t| t.imdb_id.as_deref())
-        .or(series.tmdb_imdb_id.as_deref());
-    let ratings = state
-        .effective_ratings()
-        .get_ratings(
-            imdb_id,
-            tmdb_details
-                .as_ref()
-                .map(|t| t.name.as_str())
-                .unwrap_or(&series.name),
-            series.year,
-            true,
-        )
-        .await;
+    let omdb_fresh = series
+        .omdb_last_fetch_at
+        .map(|ts| now - ts < ENRICH_CACHE_TTL_MS)
+        .unwrap_or(false);
+    let english_title = series
+        .tmdb_original_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| tmdb_details.as_ref().map(|t| t.original_name.as_str()))
+        .unwrap_or(&series.name);
+
+    let ratings = if omdb_fresh && series.omdb_imdb_rating.is_some() {
+        let mut cached = rating_info_from_series(&series);
+        if series.omdb_audience_score.is_none() || series.omdb_rotten_tomatoes_score.is_none() {
+            if let Some((critics, audience)) = state
+                .effective_ratings()
+                .fetch_rt_scores(english_title, series.year, true)
+                .await
+            {
+                let new_rt = series.omdb_rotten_tomatoes_score.or(critics);
+                let new_aud = series.omdb_audience_score.or(audience);
+                if new_rt != series.omdb_rotten_tomatoes_score || new_aud != series.omdb_audience_score {
+                    series.omdb_rotten_tomatoes_score = new_rt;
+                    series.omdb_audience_score = new_aud;
+                    let _ = state.db.update_series_omdb(
+                        series.id,
+                        series.omdb_imdb_rating.as_deref(),
+                        new_rt,
+                        series.omdb_metacritic_score,
+                        new_aud,
+                    );
+                    cached = rating_info_from_series(&series);
+                }
+            }
+        }
+        cached
+    } else {
+        let fetched = state
+            .effective_ratings()
+            .get_ratings_with_fallbacks(
+                series.tmdb_imdb_id.as_deref(),
+                &series.name,
+                Some(english_title),
+                series.year,
+                true,
+            )
+            .await;
+        if let Some(ref r) = fetched {
+            let imdb_str = r.imdb_rating.map(|v| format!("{v:.1}"));
+            series.omdb_imdb_rating = imdb_str.clone();
+            series.omdb_rotten_tomatoes_score = r.rotten_tomatoes_score;
+            series.omdb_metacritic_score = r.metacritic_score;
+            series.omdb_audience_score = r.audience_score;
+            series.omdb_last_fetch_at = Some(now);
+            let _ = state.db.update_series_omdb(
+                series.id,
+                imdb_str.as_deref(),
+                r.rotten_tomatoes_score,
+                r.metacritic_score,
+                r.audience_score,
+            );
+        } else {
+            let _ = state.db.update_series_omdb(series.id, None, None, None, None);
+        }
+        fetched
+    };
 
     let is_favorite = if let Ok(p) = active_profile_id(&state) {
         state
@@ -1307,4 +1619,149 @@ pub async fn delete_download(state: State<'_, AppState>, id: String) -> Result<(
         Ok(())
     });
     Ok(())
+}
+
+// =========================================================================
+// Serie A Match Center: Filtered Channels & ESPN Tabellino
+// =========================================================================
+
+const SERIE_A_COUNTRY_BLOCKLIST: &[&str] = &[
+    "germania", "spagna", "francia", "inghilterra", "england", "portogallo",
+    "olanda", "belgio", "turchia", "grecia", "svizzera", "austria",
+    "danimarca", "svezia", "norvegia", "finlandia", "polonia", "croazia",
+    "serbia", "romania", "bulgaria", "ungheria", "usa", "argentina",
+    "brasile", "giappone", "cina", "india", "marocco", "algeria", "tunisia",
+    "egitto", "albania", "world", "mundial", "champions", "prime",
+];
+
+pub fn is_allowed_serie_a_category(category: &str) -> bool {
+    let c = category.to_ascii_lowercase();
+    c.contains("dazn") && !SERIE_A_COUNTRY_BLOCKLIST.iter().any(|w| c.contains(w))
+}
+
+fn norm_serie_a_token(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .to_ascii_lowercase()
+        .trim()
+        .to_string()
+}
+
+#[tauri::command]
+pub fn get_serie_a_match_channels(
+    state: State<'_, AppState>,
+    home_name: String,
+    home_short_name: String,
+    away_name: String,
+    away_short_name: String,
+) -> Result<Vec<Channel>, String> {
+    let pl_id = match active_playlist_id(&state)? {
+        Some(id) => id,
+        None => return Ok(Vec::new()),
+    };
+
+    let all = state
+        .db
+        .get_channels_by_playlist(pl_id, false)
+        .map_err(|e| e.to_string())?;
+
+    let mut team_tokens: Vec<String> = Vec::new();
+    for raw in [home_name, home_short_name, away_name, away_short_name] {
+        let full = norm_serie_a_token(&raw);
+        if full.len() >= 3 && !team_tokens.contains(&full) {
+            team_tokens.push(full.clone());
+        }
+        for part in full.split_whitespace() {
+            if part.len() >= 3 && !matches!(part, "calcio" | "football" | "club" | "athletic") {
+                let s = part.to_string();
+                if !team_tokens.contains(&s) {
+                    team_tokens.push(s);
+                }
+            }
+        }
+    }
+
+    let mut team_matched: Vec<Channel> = Vec::new();
+    let mut event_matched: Vec<Channel> = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+
+    for ch in all {
+        let cat = ch.category.as_deref().unwrap_or("");
+        if !is_allowed_serie_a_category(cat) {
+            continue;
+        }
+        let ch_name = norm_serie_a_token(&ch.name);
+        if team_tokens.iter().any(|t| ch_name.contains(t)) {
+            if seen_ids.insert(ch.id) {
+                team_matched.push(ch);
+            }
+        } else if ch_name.contains("dazn 1")
+            || ch_name.contains("dazn 2")
+            || ch_name.contains("zona dazn")
+            || ch_name.contains("serie a")
+        {
+            if seen_ids.insert(ch.id) {
+                event_matched.push(ch);
+            }
+        }
+    }
+
+    team_matched.extend(event_matched);
+    Ok(team_matched)
+}
+
+#[tauri::command]
+pub async fn get_serie_a_tabellino(
+    state: State<'_, AppState>,
+    home_short_name: String,
+    away_short_name: String,
+    utc_date_millis: i64,
+) -> Result<Option<crate::enrichment::serie_a::SerieATabellino>, String> {
+    let dt = chrono::DateTime::from_timestamp_millis(utc_date_millis)
+        .unwrap_or_else(chrono::Utc::now);
+    let primary_date = dt.format("%Y%m%d").to_string();
+    let prev_date = (dt - Duration::days(1)).format("%Y%m%d").to_string();
+
+    let home_norm = norm_serie_a_token(&home_short_name).replace(' ', "");
+    let away_norm = norm_serie_a_token(&away_short_name).replace(' ', "");
+
+    let matches_team = |a: &str, b: &str| -> bool {
+        let na = norm_serie_a_token(a).replace(' ', "");
+        let nb = norm_serie_a_token(b).replace(' ', "");
+        !na.is_empty() && !nb.is_empty() && (na.contains(&nb) || nb.contains(&na))
+    };
+
+    for date_str in [primary_date, prev_date] {
+        if let Ok(events) = state.serie_a.get_espn_scoreboard(&date_str).await {
+            if let Some(ev) = events.into_iter().find(|e| {
+                matches_team(&e.home_team, &home_norm) && matches_team(&e.away_team, &away_norm)
+            }) {
+                let tabellino = state
+                    .serie_a
+                    .get_espn_tabellino(ev.event_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                return Ok(Some(tabellino));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
+#[cfg(test)]
+mod serie_a_tests {
+    use super::is_allowed_serie_a_category;
+
+    #[test]
+    fn filters_dazn_italy_categories_correctly() {
+        assert!(is_allowed_serie_a_category("IT | DAZN Serie A"));
+        assert!(is_allowed_serie_a_category("DAZN ITALIA"));
+        assert!(!is_allowed_serie_a_category("DE | DAZN Germania"));
+        assert!(!is_allowed_serie_a_category("Sky Sport Calcio"));
+        assert!(!is_allowed_serie_a_category("DAZN Champions"));
+        assert!(!is_allowed_serie_a_category(""));
+    }
 }

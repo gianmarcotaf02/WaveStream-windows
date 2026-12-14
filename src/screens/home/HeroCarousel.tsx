@@ -19,6 +19,15 @@ import {
 } from "../../api/tauri";
 import { AgeRatingBadge, RatingsBadges } from "../../components";
 import { NavProps } from "../../navigation/routes";
+import {
+  getSerieAKickoffLabel,
+  isSerieALive,
+  SerieACompetitionChip,
+  SerieAKickoffChip,
+  SerieAMatchLiveBadge,
+  SerieAScoreChip,
+} from "./SerieAMatchHeroBackdrop";
+import { getStadiumForTla } from "./serieATeamColors";
 
 export type HeroSlide =
   | { kind: "movie"; movie: Movie }
@@ -27,6 +36,7 @@ export type HeroSlide =
 
 export interface HeroCarouselProps {
   slides: HeroSlide[];
+  tabKey?: string;
   favoriteKeys: Set<string>;
   watchedKeys: Set<string>;
   progressMap: Map<string, WatchProgress>;
@@ -34,12 +44,15 @@ export interface HeroCarouselProps {
   onToggleFavorite: (slide: HeroSlide) => void;
   onToggleWatched: (slide: HeroSlide) => void;
   onOpenListsDialog: (slide: HeroSlide) => void;
+  onActiveSlideChange?: (index: number) => void;
+  onOpenSerieAMatchCenter?: (match: SerieAMatch) => void;
 }
 
 function tmdbImage(path: string | null | undefined, size = "w1280"): string | null {
   if (!path) return null;
   if (path.startsWith("http")) return path;
-  return `https://image.tmdb.org/t/p/${size}${path}`;
+  const normalized = path.startsWith("/") ? path : `/${path}`;
+  return `https://image.tmdb.org/t/p/${size}${normalized}`;
 }
 
 function formatRuntime(mins?: number | null): string | null {
@@ -75,6 +88,7 @@ function formatMatchKickoff(match: SerieAMatch): string {
 
 export const HeroCarousel: React.FC<HeroCarouselProps> = ({
   slides,
+  tabKey,
   favoriteKeys,
   watchedKeys,
   progressMap,
@@ -82,15 +96,37 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
   onToggleFavorite,
   onToggleWatched,
   onOpenListsDialog,
+  onActiveSlideChange,
+  onOpenSerieAMatchCenter,
 }) => {
   const [index, setIndex] = useState(0);
   const [hovered, setHovered] = useState(false);
   const [plotExpanded, setPlotExpanded] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   useEffect(() => {
     setIndex(0);
     setPlotExpanded(false);
-  }, [slides.length]);
+    setLogoFailed(false);
+  }, [tabKey, slides.length]);
+
+  useEffect(() => {
+    setLogoFailed(false);
+    if (slides.length > 0) {
+      onActiveSlideChange?.(index % slides.length);
+    }
+  }, [index, slides.length, onActiveSlideChange]);
+
+  const activeSlideKind =
+    slides.length > 0 ? slides[index % slides.length]?.kind : null;
+
+  useEffect(() => {
+    if (activeSlideKind !== "serieA") return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, [activeSlideKind]);
 
   useEffect(() => {
     if (slides.length <= 1 || hovered) return;
@@ -136,12 +172,15 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
 
   if (current.kind === "serieA") {
     const { match } = current;
-    const isLive =
-      match.status === "IN_PLAY" ||
-      match.status === "LIVE" ||
-      match.status === "PAUSED";
+    const isLive = isSerieALive(match.status);
     const hasScore =
       match.home_score != null && match.away_score != null;
+    const kickoffLabel = !isLive ? getSerieAKickoffLabel(match, nowMs) : null;
+    const homeShort =
+      match.home_team.short_name || match.home_team.name || "Casa";
+    const awayShort =
+      match.away_team.short_name || match.away_team.name || "Trasferta";
+    const stadium = getStadiumForTla(match.home_team.tla);
 
     return (
       <section
@@ -150,34 +189,14 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
         style={{
           position: "relative",
           width: "100%",
-          minHeight: 450,
-          padding: "76px 48px 36px",
+          minHeight: 500,
+          padding: "88px 48px 34px",
           display: "flex",
           alignItems: "flex-end",
           overflow: "hidden",
           boxSizing: "border-box",
         }}
       >
-        {/* Ambient Stadium Backdrop */}
-        <div
-          aria-hidden="true"
-          style={{
-            position: "absolute",
-            inset: 0,
-            background:
-              "radial-gradient(ellipse at 70% 35%, rgba(var(--accent-rgb), 0.25) 0%, rgba(12, 51, 72, 0.45) 45%, rgba(4, 7, 12, 0.96) 100%)",
-          }}
-        />
-        <div
-          aria-hidden="true"
-          style={{
-            position: "absolute",
-            inset: 0,
-            background:
-              "linear-gradient(180deg, rgba(4,7,12,0.55) 0%, transparent 30%, rgba(4,7,12,0.92) 100%)",
-          }}
-        />
-
         <div
           style={{
             position: "relative",
@@ -190,133 +209,126 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
           }}
         >
           <div style={{ maxWidth: 680 }}>
+            {/* Reserved 36px slot for LIVE pill or countdown chip */}
             <div
               style={{
-                display: "inline-flex",
+                height: 36,
+                display: "flex",
                 alignItems: "center",
-                gap: 10,
-                padding: "6px 14px",
-                borderRadius: 9999,
-                background: isLive
-                  ? "rgba(232, 17, 45, 0.22)"
-                  : "rgba(255, 255, 255, 0.10)",
-                border: isLive
-                  ? "1px solid rgba(232, 17, 45, 0.65)"
-                  : "1px solid var(--surface-border)",
-                marginBottom: 18,
+                marginBottom: 6,
               }}
             >
-              <img
-                src="/images/ic_serie_a_logo.png"
-                alt="Serie A"
-                draggable={false}
-                style={{ width: 18, height: 18, objectFit: "contain" }}
-              />
-              <span
-                style={{
-                  fontFamily: "var(--font-body)",
-                  fontSize: 12,
-                  fontWeight: 700,
-                  color: isLive ? "#FF6B7F" : "var(--text-primary)",
-                }}
-              >
-                SERIE A • {match.matchday ? `Giornata ${match.matchday} • ` : ""}
-                {formatMatchKickoff(match)}
-              </span>
+              {isLive ? (
+                <SerieAMatchLiveBadge />
+              ) : (
+                kickoffLabel && <SerieAKickoffChip label={kickoffLabel} />
+              )}
+            </div>
+
+            <div style={{ marginBottom: 10 }}>
+              <SerieACompetitionChip matchday={match.matchday} />
             </div>
 
             <div
               style={{
                 display: "flex",
+                flexWrap: "wrap",
                 alignItems: "center",
-                gap: 24,
-                marginBottom: 22,
+                gap: 16,
+                marginBottom: 10,
               }}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                {match.home_team.crest && (
-                  <img
-                    src={match.home_team.crest}
-                    alt={match.home_team.name || "Casa"}
-                    draggable={false}
-                    style={{ width: 52, height: 52, objectFit: "contain" }}
-                  />
-                )}
-                <span
-                  style={{
-                    fontFamily: "var(--font-display)",
-                    fontSize: 28,
-                    fontWeight: 800,
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  {match.home_team.short_name || match.home_team.name || "Casa"}
-                </span>
-              </div>
-
-              <div
+              <h1
                 style={{
-                  padding: "6px 16px",
-                  borderRadius: 12,
-                  background: "rgba(255, 255, 255, 0.08)",
-                  border: "1px solid var(--surface-border-strong)",
+                  margin: 0,
                   fontFamily: "var(--font-display)",
-                  fontSize: 24,
-                  fontWeight: 800,
+                  fontSize: 38,
+                  fontWeight: 900,
+                  lineHeight: 1.1,
                   color: "var(--text-primary)",
+                  textShadow: "0 6px 24px rgba(0, 0, 0, 0.65)",
                 }}
               >
-                {hasScore
-                  ? `${match.home_score} - ${match.away_score}`
-                  : "VS"}
-              </div>
-
-              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-                {match.away_team.crest && (
-                  <img
-                    src={match.away_team.crest}
-                    alt={match.away_team.name || "Ospite"}
-                    draggable={false}
-                    style={{ width: 52, height: 52, objectFit: "contain" }}
-                  />
-                )}
-                <span
-                  style={{
-                    fontFamily: "var(--font-display)",
-                    fontSize: 28,
-                    fontWeight: 800,
-                    color: "var(--text-primary)",
-                  }}
-                >
-                  {match.away_team.short_name ||
-                    match.away_team.name ||
-                    "Trasferta"}
-                </span>
-              </div>
+                {homeShort.toUpperCase()} - {awayShort.toUpperCase()}
+              </h1>
+              {hasScore && (
+                <SerieAScoreChip
+                  homeScore={match.home_score!}
+                  awayScore={match.away_score!}
+                  isLive={isLive}
+                />
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => nav.navigate({ name: "live" })}
-              className="tv-focus-pill"
+            <div
               style={{
-                display: "inline-flex",
+                display: "flex",
+                flexWrap: "wrap",
                 alignItems: "center",
-                gap: 8,
-                padding: "11px 24px",
-                borderRadius: 9999,
-                border: "none",
-                background: "#FFFFFF",
-                color: "#04070C",
-                fontFamily: "var(--font-display)",
-                fontSize: 14,
-                fontWeight: 700,
-                cursor: "pointer",
+                gap: 10,
+                marginBottom: 22,
+                fontFamily: "var(--font-body)",
+                fontSize: 13.5,
+                fontWeight: 600,
+                color: "var(--text-secondary)",
               }}
             >
-              <Radio size={16} />
-              <span>Guarda su Live TV</span>
-            </button>
+              <span>{formatMatchKickoff(match)}</span>
+              {stadium && (
+                <>
+                  <span>•</span>
+                  <span>{stadium}</span>
+                </>
+              )}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+              <button
+                type="button"
+                onClick={() => onOpenSerieAMatchCenter?.(match)}
+                className="tv-focus-pill"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "11px 24px",
+                  borderRadius: 9999,
+                  border: "none",
+                  background: "#FFFFFF",
+                  color: "#04070C",
+                  fontFamily: "var(--font-display)",
+                  fontSize: 14,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                <Radio size={16} />
+                <span>Match Center</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => nav.navigate({ name: "live" })}
+                className="tv-focus-pill"
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "11px 22px",
+                  borderRadius: 9999,
+                  border: "1px solid var(--surface-border-strong)",
+                  background: "var(--glass-fill)",
+                  color: "var(--text-primary)",
+                  fontFamily: "var(--font-display)",
+                  fontSize: 14,
+                  fontWeight: 700,
+                  backdropFilter: "blur(12px)",
+                  cursor: "pointer",
+                }}
+              >
+                <span>Live TV</span>
+              </button>
+            </div>
           </div>
 
           <SlideIndicators
@@ -442,52 +454,6 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
         boxSizing: "border-box",
       }}
     >
-      {/* HeroAmbientBackdrop with Ken Burns */}
-      {backdropUrl && (
-        <img
-          key={backdropUrl}
-          src={backdropUrl}
-          alt=""
-          aria-hidden="true"
-          draggable={false}
-          style={{
-            position: "absolute",
-            inset: 0,
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            objectPosition: "center 22%",
-            animation: "kenBurns 28s ease-in-out infinite",
-            willChange: "transform",
-            pointerEvents: "none",
-          }}
-        />
-      )}
-
-      {/* Horizontal Scrim */}
-      <div
-        aria-hidden="true"
-        style={{
-          position: "absolute",
-          inset: 0,
-          background:
-            "linear-gradient(90deg, rgba(4, 7, 12, 0.94) 0%, rgba(4, 7, 12, 0.72) 45%, rgba(4, 7, 12, 0.18) 100%)",
-          pointerEvents: "none",
-        }}
-      />
-
-      {/* Vertical Scrim */}
-      <div
-        aria-hidden="true"
-        style={{
-          position: "absolute",
-          inset: 0,
-          background:
-            "linear-gradient(180deg, rgba(4, 7, 12, 0.55) 0%, transparent 28%, rgba(4, 7, 12, 0.45) 75%, var(--gradient-bottom) 100%)",
-          pointerEvents: "none",
-        }}
-      />
-
       {/* Content */}
       <div
         style={{
@@ -502,14 +468,15 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
       >
         <div style={{ maxWidth: 660 }}>
           {/* Logo or Sora Title */}
-          {logoUrl ? (
+          {logoUrl && !logoFailed ? (
             <img
               src={logoUrl}
               alt={title}
               draggable={false}
+              onError={() => setLogoFailed(true)}
               style={{
-                maxWidth: 340,
-                maxHeight: 110,
+                maxWidth: 560,
+                maxHeight: 88,
                 objectFit: "contain",
                 objectPosition: "left bottom",
                 marginBottom: 14,
@@ -533,43 +500,60 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
             </h1>
           )}
 
-          {/* Metadata Row */}
-          <div
-            style={{
-              display: "flex",
-              flexWrap: "wrap",
-              alignItems: "center",
-              gap: 10,
-              marginBottom: 12,
-              fontFamily: "var(--font-body)",
-              fontSize: 13.5,
-              fontWeight: 600,
-              color: "var(--text-secondary)",
-            }}
-          >
-            {year && <span>{year}</span>}
-            {movie && formatRuntime(movie.tmdbRuntime || movie.duration) && (
-              <>
-                <span>•</span>
-                <span>{formatRuntime(movie.tmdbRuntime || movie.duration)}</span>
-              </>
-            )}
-            {series && (series.tmdbNumberOfSeasons || series.seasonCount) > 0 && (
-              <>
-                <span>•</span>
-                <span>
-                  {series.tmdbNumberOfSeasons || series.seasonCount} stagioni
-                </span>
-              </>
-            )}
-            {genresList.length > 0 && (
-              <>
-                <span>•</span>
-                <span>{genresList.join(", ")}</span>
-              </>
-            )}
-            <AgeRatingBadge rating={item.tmdbAgeRating} />
-          </div>
+          {/* Metadata Line 1: Year + Runtime / Seasons */}
+          {(year ||
+            (movie && formatRuntime(movie.tmdbRuntime || movie.duration)) ||
+            (series && (series.tmdbNumberOfSeasons || series.seasonCount) > 0)) && (
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                gap: 8,
+                marginBottom: 6,
+                fontFamily: "var(--font-body)",
+                fontSize: 13.5,
+                fontWeight: 600,
+                color: "var(--text-secondary)",
+              }}
+            >
+              {year && <span>{year}</span>}
+              {movie && formatRuntime(movie.tmdbRuntime || movie.duration) && (
+                <>
+                  {year && <span>•</span>}
+                  <span>{formatRuntime(movie.tmdbRuntime || movie.duration)}</span>
+                </>
+              )}
+              {series && (series.tmdbNumberOfSeasons || series.seasonCount) > 0 && (
+                <>
+                  {year && <span>•</span>}
+                  <span>
+                    {series.tmdbNumberOfSeasons || series.seasonCount} stagioni
+                  </span>
+                </>
+              )}
+            </div>
+          )}
+
+          {/* Metadata Line 2: Genres + Age Rating Badge */}
+          {(genresList.length > 0 || item.tmdbAgeRating) && (
+            <div
+              style={{
+                display: "flex",
+                flexWrap: "wrap",
+                alignItems: "center",
+                gap: 10,
+                marginBottom: 12,
+                fontFamily: "var(--font-body)",
+                fontSize: 13,
+                fontWeight: 500,
+                color: "var(--text-secondary)",
+              }}
+            >
+              {genresList.length > 0 && <span>{genresList.join(", ")}</span>}
+              <AgeRatingBadge rating={item.tmdbAgeRating} />
+            </div>
+          )}
 
           {/* 5 Ratings Badges (Hero Mode) */}
           <div style={{ marginBottom: 12 }}>

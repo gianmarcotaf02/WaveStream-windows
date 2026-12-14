@@ -128,6 +128,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   // Download feedback
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
   const [plotExpanded, setPlotExpanded] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
 
   const castRowRef = useRef<HTMLDivElement | null>(null);
   const episodesRowRef = useRef<HTMLDivElement | null>(null);
@@ -376,18 +377,22 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   const backdropUrl = isMovie
     ? tmdbImage(
         movieData?.tmdb?.backdrop_path || movieData?.movie.tmdbBackdropPath,
-        "original",
+        "w1280",
         movieData?.movie.xtreamBackdropUrl || posterUrl
       )
     : tmdbImage(
         seriesData?.tmdb?.backdrop_path || seriesData?.series.tmdbBackdropPath,
-        "original",
+        "w1280",
         seriesData?.series.xtreamBackdropUrl || posterUrl
       );
 
   const logoUrl = isMovie
     ? tmdbImage(movieData?.tmdb?.logo_path || movieData?.movie.tmdbLogoPath, "w500")
     : tmdbImage(seriesData?.tmdb?.logo_path || seriesData?.series.tmdbLogoPath, "w500");
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [logoUrl]);
 
   const certification = isMovie
     ? movieData?.tmdb?.certification || movieData?.movie.tmdbAgeRating
@@ -892,7 +897,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                 width: "100%",
                 height: "100%",
                 objectFit: "cover",
-                opacity: 0.45,
+                objectPosition: "center 22%",
                 filter: "saturate(1.08)",
               }}
             />
@@ -901,7 +906,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                 position: "absolute",
                 inset: 0,
                 background:
-                  "linear-gradient(180deg, rgba(4,7,12,0.35) 0%, rgba(4,7,12,0.68) 55%, var(--surface-0) 100%)",
+                  "linear-gradient(180deg, rgba(4, 7, 12, 0.35) 0%, rgba(4, 7, 12, 0.20) 18%, rgba(4, 7, 12, 0.45) 38%, rgba(4, 7, 12, 0.78) 58%, rgba(4, 7, 12, 0.93) 74%, rgba(4, 7, 12, 1) 88%, rgba(4, 7, 12, 1) 100%)",
               }}
             />
           </div>
@@ -1013,13 +1018,14 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             }}
           >
             {/* Centered Logo or Title */}
-            {logoUrl ? (
+            {logoUrl && !logoFailed ? (
               <img
                 src={logoUrl}
                 alt={title}
+                onError={() => setLogoFailed(true)}
                 style={{
-                  maxHeight: 110,
-                  maxWidth: 460,
+                  maxHeight: 64,
+                  maxWidth: 340,
                   objectFit: "contain",
                   marginBottom: 18,
                   filter: "drop-shadow(0 8px 24px rgba(0,0,0,0.6))",

@@ -62,6 +62,23 @@ export const PreferencesSection: React.FC<{
         />
 
         <SettingRow
+          label="Accesso automatico (salta selezione profilo)"
+          description="All'avvio carica direttamente l'ultimo profilo utilizzato saltando la selezione profilo."
+          control={
+            <GlassToggle
+              checked={prefs.autoStartMode === "LAST_USED" || prefs.autoStartMode === "last"}
+              disabled={saving}
+              onChange={(v) =>
+                patchPrefs(
+                  { autoStartMode: v ? "LAST_USED" : "none" },
+                  v ? "Accesso automatico attivato." : "Accesso automatico disattivato."
+                )
+              }
+            />
+          }
+        />
+
+        <SettingRow
           label="Aggiornamento automatico playlist"
           description="Sincronizza periodicamente i contenuti in background."
           control={

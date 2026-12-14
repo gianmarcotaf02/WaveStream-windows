@@ -1,5 +1,7 @@
 pub mod bridge;
 pub mod catalog_cmds;
+pub mod home_cmds;
+pub mod loading_cmds;
 pub mod player_cmds;
 pub mod settings_cmds;
 

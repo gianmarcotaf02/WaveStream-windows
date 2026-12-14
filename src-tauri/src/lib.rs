@@ -75,6 +75,8 @@ pub fn run() {
             commands::catalog_cmds::get_person_details,
             commands::catalog_cmds::search_global,
             commands::catalog_cmds::get_serie_a_matches,
+            commands::catalog_cmds::get_serie_a_match_channels,
+            commands::catalog_cmds::get_serie_a_tabellino,
             // User Actions
             commands::catalog_cmds::toggle_favorite,
             commands::catalog_cmds::toggle_category_favorite,
@@ -103,6 +105,8 @@ pub fn run() {
             commands::catalog_cmds::os_download_subtitle,
             commands::catalog_cmds::refresh_epg,
             commands::catalog_cmds::get_epg_programs,
+            commands::loading_cmds::run_loading_pipeline,
+            commands::home_cmds::get_tab_data,
             commands::catalog_cmds::enqueue_download,
             commands::catalog_cmds::get_downloads,
             commands::catalog_cmds::cancel_download,
