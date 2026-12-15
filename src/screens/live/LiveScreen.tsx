@@ -399,6 +399,43 @@ export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }
           saveStoredFavoriteCategories(next);
           return next;
         });
+        if (!isFavNow && customCategoryOrder.length > 0 && customCategoryOrder.includes(categoryName)) {
+          const catMap = new Map<string, Category>();
+          for (const c of categories) catMap.set(c.name, c);
+          const targetCat = catMap.get(categoryName);
+          const remaining = customCategoryOrder.filter((n) => n !== categoryName);
+          if (targetCat) {
+            const insertIdx = remaining.findIndex((n) => {
+              const other = catMap.get(n);
+              return other !== undefined && other.displayOrder > targetCat.displayOrder;
+            });
+            if (insertIdx === -1) {
+              remaining.push(categoryName);
+            } else {
+              remaining.splice(insertIdx, 0, categoryName);
+            }
+          } else {
+            remaining.push(categoryName);
+          }
+          const defaultOrder = [...categories]
+            .sort((a, b) => a.displayOrder - b.displayOrder)
+            .map((c) => c.name);
+          const remainingKnown = remaining.filter((n) => catMap.has(n));
+          const isBackToDefault =
+            remainingKnown.length === defaultOrder.length &&
+            remainingKnown.every((n, idx) => n === defaultOrder[idx]);
+          if (isBackToDefault) {
+            setCustomCategoryOrder([]);
+            saveCustomCategoryOrder([]);
+            if (categorySortMode === "custom") {
+              setCategorySortMode("default");
+              saveCategorySortMode("default");
+            }
+          } else {
+            setCustomCategoryOrder(remaining);
+            saveCustomCategoryOrder(remaining);
+          }
+        }
         setToastMsg(
           isFavNow
             ? `"${categoryName}" aggiunta ai preferiti`
@@ -408,7 +445,7 @@ export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }
         console.error("toggleCategoryFavorite error:", err);
       }
     },
-    []
+    [categories, categorySortMode, customCategoryOrder]
   );
 
   const handleToggleFavoriteChannel = useCallback(
@@ -447,42 +484,46 @@ export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }
   // Ordered sidebar categories: respects sort mode (playlist, A-Z, Z-A, count, custom) and search filter
   const sidebarItems = useMemo(() => {
     const sortedCats = [...categories];
+    const indexMap = new Map<string, number>();
     if (categorySortMode === "custom" && customCategoryOrder.length > 0) {
-      const indexMap = new Map<string, number>();
       customCategoryOrder.forEach((name, idx) => indexMap.set(name, idx));
-      sortedCats.sort((a, b) => {
+    }
+    const compareBase = (a: Category, b: Category): number => {
+      if (categorySortMode === "custom" && customCategoryOrder.length > 0) {
         const ai = indexMap.get(a.name);
         const bi = indexMap.get(b.name);
         if (ai !== undefined && bi !== undefined) return ai - bi;
         if (ai !== undefined) return -1;
         if (bi !== undefined) return 1;
         return a.displayOrder - b.displayOrder;
-      });
-    } else {
-      sortedCats.sort((a, b) => {
+      }
+      switch (categorySortMode) {
+        case "alpha_asc":
+          return stripLeadingSymbols(a.name).localeCompare(
+            stripLeadingSymbols(b.name),
+            "it",
+            { sensitivity: "base" }
+          );
+        case "alpha_desc":
+          return stripLeadingSymbols(b.name).localeCompare(
+            stripLeadingSymbols(a.name),
+            "it",
+            { sensitivity: "base" }
+          );
+        case "count_desc":
+          return b.itemCount - a.itemCount || a.displayOrder - b.displayOrder;
+        default:
+          return a.displayOrder - b.displayOrder;
+      }
+    };
+    sortedCats.sort((a, b) => {
+      if (!isReorderingCategories) {
         const aFav = favoriteCategories.has(a.name) ? 0 : 1;
         const bFav = favoriteCategories.has(b.name) ? 0 : 1;
         if (aFav !== bFav) return aFav - bFav;
-        switch (categorySortMode) {
-          case "alpha_asc":
-            return stripLeadingSymbols(a.name).localeCompare(
-              stripLeadingSymbols(b.name),
-              "it",
-              { sensitivity: "base" }
-            );
-          case "alpha_desc":
-            return stripLeadingSymbols(b.name).localeCompare(
-              stripLeadingSymbols(a.name),
-              "it",
-              { sensitivity: "base" }
-            );
-          case "count_desc":
-            return b.itemCount - a.itemCount || a.displayOrder - b.displayOrder;
-          default:
-            return a.displayOrder - b.displayOrder;
-        }
-      });
-    }
+      }
+      return compareBase(a, b);
+    });
     if (isReorderingCategories) return sortedCats;
     const q = categorySearch.trim().toLowerCase();
     if (!q) return sortedCats;
@@ -519,28 +560,32 @@ export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }
 
   const startReordering = useCallback(() => {
     setCategorySearch("");
-    const currentNames = sidebarItems.map((c) => c.name);
-    const merged =
-      customCategoryOrder.length > 0
-        ? buildCompleteOrder(
-            customCategoryOrder.filter((name) => categories.some((c) => c.name === name))
-          )
-        : currentNames;
-    setCustomCategoryOrder(merged);
-    saveCustomCategoryOrder(merged);
-    setCategorySortMode("custom");
-    saveCategorySortMode("custom");
+    const baseNames = [...categories]
+      .sort((a, b) => a.displayOrder - b.displayOrder)
+      .map((c) => c.name);
+    if (customCategoryOrder.length > 0) {
+      const filtered = customCategoryOrder.filter((name) =>
+        categories.some((c) => c.name === name)
+      );
+      const existingSet = new Set(filtered);
+      const missing = baseNames.filter((name) => !existingSet.has(name));
+      setCustomCategoryOrder([...filtered, ...missing]);
+    } else {
+      setCustomCategoryOrder(baseNames);
+    }
     setIsReorderingCategories(true);
-  }, [buildCompleteOrder, categories, customCategoryOrder, sidebarItems]);
+  }, [categories, customCategoryOrder]);
 
   const finishReordering = useCallback(() => {
-    saveCustomCategoryOrder(customCategoryOrder);
-    saveCategorySortMode("custom");
+    if (customCategoryOrder.length > 0 && categorySortMode === "custom") {
+      saveCustomCategoryOrder(customCategoryOrder);
+      saveCategorySortMode("custom");
+    }
     setIsReorderingCategories(false);
     setDraggedCatName(null);
     setDragOverCatName(null);
     setToastMsg("Ordine categorie salvato");
-  }, [customCategoryOrder]);
+  }, [categorySortMode, customCategoryOrder]);
 
   const resetCategoryOrder = useCallback(() => {
     setCustomCategoryOrder([]);
@@ -557,7 +602,12 @@ export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }
     (fromName: string, toName: string) => {
       if (fromName === toName) return;
       setCustomCategoryOrder((prev) => {
-        const list = prev.length > 0 ? [...prev] : sidebarItems.map((c) => c.name);
+        const list =
+          prev.length > 0
+            ? [...prev]
+            : [...categories]
+                .sort((a, b) => a.displayOrder - b.displayOrder)
+                .map((c) => c.name);
         const fromIdx = list.indexOf(fromName);
         const toIdx = list.indexOf(toName);
         if (fromIdx === -1 || toIdx === -1) return prev;
@@ -566,14 +616,21 @@ export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }
         saveCustomCategoryOrder(list);
         return list;
       });
+      setCategorySortMode("custom");
+      saveCategorySortMode("custom");
     },
-    [sidebarItems]
+    [categories]
   );
 
   const nudgeCategory = useCallback(
     (catName: string, delta: -1 | 1) => {
       setCustomCategoryOrder((prev) => {
-        const list = prev.length > 0 ? [...prev] : sidebarItems.map((c) => c.name);
+        const list =
+          prev.length > 0
+            ? [...prev]
+            : [...categories]
+                .sort((a, b) => a.displayOrder - b.displayOrder)
+                .map((c) => c.name);
         const idx = list.indexOf(catName);
         const nextIdx = idx + delta;
         if (idx === -1 || nextIdx < 0 || nextIdx >= list.length) return prev;
@@ -582,8 +639,10 @@ export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }
         saveCustomCategoryOrder(list);
         return list;
       });
+      setCategorySortMode("custom");
+      saveCategorySortMode("custom");
     },
-    [sidebarItems]
+    [categories]
   );
 
   const totalChannelCount = useMemo(
@@ -799,6 +858,7 @@ export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }
             <Search size={14} style={{ color: "var(--text-tertiary)", flexShrink: 0 }} />
             <input
               type="text"
+              className="search-input"
               value={categorySearch}
               onChange={(e) => setCategorySearch(e.target.value)}
               placeholder="Cerca categoria..."
@@ -1295,6 +1355,7 @@ export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }
             <Search size={16} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
             <input
               type="text"
+              className="search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Cerca canale..."

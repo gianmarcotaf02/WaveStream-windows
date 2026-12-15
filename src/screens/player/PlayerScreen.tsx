@@ -2060,6 +2060,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
             <Search size={15} style={{ color: "var(--text-secondary)" }} />
             <input
               type="text"
+              className="search-input"
               value={liveSearch}
               onChange={(e) => setLiveSearch(e.target.value)}
               placeholder="Cerca canale..."
@@ -2204,6 +2205,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
           <div style={{ display: "flex", gap: 8 }}>
             <input
               type="text"
+              className="search-input"
               value={osQuery}
               onChange={(e) => setOsQuery(e.target.value)}
               placeholder="Titolo film o serie..."

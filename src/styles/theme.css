@@ -408,7 +408,7 @@ body.keyboard-nav [role="button"]:not(.tv-focus):not(.tv-focus-pill):not(.tv-foc
 body.keyboard-nav a:not(.tv-focus):not(.tv-focus-pill):not(.tv-focus-sidebar):focus,
 body.keyboard-nav select:focus,
 body.keyboard-nav [tabindex]:not([tabindex="-1"]):not(.tv-focus):not(.tv-focus-pill):not(.tv-focus-sidebar):focus,
-:focus-visible:not(.tv-focus):not(.tv-focus-pill):not(.tv-focus-sidebar) {
+:focus-visible:not(.tv-focus):not(.tv-focus-pill):not(.tv-focus-sidebar):not(input):not(textarea) {
   outline: 2.5px solid var(--accent);
   outline-offset: 2px;
   box-shadow:
@@ -416,7 +416,7 @@ body.keyboard-nav [tabindex]:not([tabindex="-1"]):not(.tv-focus):not(.tv-focus-p
     0 0 18px rgba(var(--accent-rgb), 0.36);
 }
 
-body.keyboard-nav input:not(.spotlight-input):focus,
+body.keyboard-nav input:not(.spotlight-input):not(.search-input):focus,
 body.keyboard-nav textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
@@ -424,7 +424,10 @@ body.keyboard-nav textarea:focus {
 }
 
 .spotlight-input:focus,
-.spotlight-input:focus-visible {
+.spotlight-input:focus-visible,
+.search-input:focus,
+.search-input:focus-visible,
+body.keyboard-nav .search-input:focus {
   outline: none !important;
   box-shadow: none !important;
 }

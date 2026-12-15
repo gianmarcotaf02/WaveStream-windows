@@ -276,6 +276,7 @@ export const AllCategoriesScreen: React.FC<AllCategoriesScreenProps> = ({
             <Search size={18} color="var(--text-tertiary)" />
             <input
               type="text"
+              className="search-input"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Cerca categoria..."

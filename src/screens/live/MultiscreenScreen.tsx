@@ -631,6 +631,7 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
               <Search size={15} style={{ color: "var(--text-secondary)" }} />
               <input
                 type="text"
+                className="search-input"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Cerca canale..."

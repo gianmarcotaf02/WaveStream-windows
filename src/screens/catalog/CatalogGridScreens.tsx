@@ -940,6 +940,7 @@ const CatalogShell: React.FC<CatalogShellProps> = ({
             <Search size={15} color="var(--text-tertiary)" />
             <input
               type="text"
+              className="search-input"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Filtra per titolo..."
