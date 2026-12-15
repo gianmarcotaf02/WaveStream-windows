@@ -25,7 +25,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { GlassDialog, GlassSurface, WaveForm } from "../../components";
+import { GlassDialog, GlassSurface, WaveForm, WindowTitleBar } from "../../components";
 import {
   Channel,
   ContentType,
@@ -990,6 +990,17 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
         color: "#FFFFFF",
       }}
     >
+      <WindowTitleBar
+        title={activeMedia.title || "WaveStream"}
+        style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          zIndex: 120,
+          background: "rgba(4, 7, 12, 0.58)",
+        }}
+      />
       {/* PauseInfoOverlay (Netflix-style, VOD only) */}
       {showPauseInfo && (
         <div
@@ -1147,11 +1158,11 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
       <div
         style={{
           position: "absolute",
-          top: 0,
+          top: 36,
           left: 0,
           right: showLiveMiniPanel ? "58%" : 0,
           zIndex: 20,
-          padding: "20px 28px",
+          padding: "16px 28px 20px 28px",
           background:
             "linear-gradient(180deg, rgba(0, 0, 0, 0.72) 0%, transparent 100%)",
           display: "flex",

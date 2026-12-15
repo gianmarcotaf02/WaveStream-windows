@@ -993,6 +993,25 @@ impl ContentNameParser {
         result
     }
 
+fn is_preserved_category_char(c: char) -> bool {
+    c.is_alphanumeric()
+        || c.is_whitespace()
+        || matches!(c, '+' | '&' | '\'')
+        || matches!(
+            c,
+            '\u{1F1E6}'..='\u{1F1FF}'
+                | '\u{1F300}'..='\u{1FAFF}'
+                | '\u{2600}'..='\u{2604}'
+                | '\u{2607}'..='\u{27BF}'
+                | '\u{2300}'..='\u{23FF}'
+                | '\u{E0020}'..='\u{E007F}'
+                | '\u{200D}'
+                | '\u{FE0E}'
+                | '\u{FE0F}'
+                | '\u{20E3}'
+        )
+}
+
     pub fn normalize_category(&self, category: Option<&str>) -> String {
         let Some(cat) = category else {
             return "Altro".to_string();
@@ -1002,7 +1021,7 @@ impl ContentNameParser {
         }
         let filtered: String = cat
             .chars()
-            .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+            .filter(|&c| Self::is_preserved_category_char(c))
             .collect();
         static WS: OnceLock<Regex> = OnceLock::new();
         let cleaned = WS
@@ -1282,5 +1301,26 @@ mod tests {
         // "Mon" (Monday) should NOT match "MON" (uppercase code)
         assert!(!SerieATeamAliases::channel_matches_team("Monday Night Football", &monza));
         assert!(SerieATeamAliases::channel_matches_team("MON-JUV HD", &monza));
+    }
+
+    #[test]
+    fn test_normalize_category_preserves_flags_and_emojis() {
+        let parser = ContentNameParser::new();
+        assert_eq!(
+            parser.normalize_category(Some("🇮🇹 Canali Regionali")),
+            "🇮🇹 Canali Regionali"
+        );
+        assert_eq!(
+            parser.normalize_movie_category(Some("🇮🇹 Film Azione")),
+            "🇮🇹 Azione"
+        );
+        assert_eq!(
+            parser.normalize_movie_category(Some("🎬 Cinema 4K")),
+            "🎬 Cinema 4K"
+        );
+        assert_eq!(
+            parser.normalize_category(Some("⚽ Sport + Calcio")),
+            "⚽ Sport + Calcio"
+        );
     }
 }

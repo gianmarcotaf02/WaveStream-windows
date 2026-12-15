@@ -130,16 +130,18 @@ pub fn genre_match_tokens(genre: &str) -> Vec<String> {
         "azione" => vec!["azione".into(), "action".into()],
         "avventura" => vec!["avventura".into(), "adventure".into()],
         "animazione" => vec!["animazione".into(), "animation".into(), "anime".into()],
-        "commedia" => vec!["commedia".into(), "comedy".into()],
+        "commedia" => vec!["commedia".into(), "commedie".into(), "comedy".into()],
         "crime" => vec!["crime".into(), "poliziesco".into()],
         "documentario" => vec!["documentario".into(), "documentari".into(), "documentary".into()],
-        "dramma" => vec!["dramma".into(), "drammatico".into(), "drama".into()],
+        "dramma" => vec!["dramma".into(), "drammatico".into(), "drammatici".into(), "drama".into()],
         "famiglia" => vec!["famiglia".into(), "family".into()],
         "fantasy" => vec!["fantasy".into()],
         "horror" => vec!["horror".into()],
         "mistero" => vec!["mistero".into(), "mystery".into()],
-        "romantico" => vec!["romantico".into(), "romance".into(), "sentimentale".into()],
-        "fantascienza" => vec!["fantascienza".into(), "sci-fi".into(), "science fiction".into()],
+        "romantico" | "romance" => vec!["romantico".into(), "romantici".into(), "romance".into(), "sentimentale".into()],
+        "fantascienza" => vec!["fantascienza".into(), "sci-fi".into(), "scifi".into(), "science fiction".into()],
+        "storia" => vec!["storia".into(), "storico".into(), "storici".into(), "history".into()],
+        "musica" => vec!["musica".into(), "musicale".into(), "musical".into(), "music".into()],
         "thriller" => vec!["thriller".into()],
         "guerra" => vec!["guerra".into(), "war".into()],
         "western" => vec!["western".into()],
@@ -455,7 +457,7 @@ pub async fn get_tab_data(
     let profile_id = active_profile_id(&state).ok();
     let playlist_id = active_playlist_id(&state)?;
 
-    let cache_key = format!("tab_data_{norm_tab}_{}", profile_id.unwrap_or(0));
+    let cache_key = format!("tab_data_v2_{norm_tab}_{}", profile_id.unwrap_or(0));
     if !force && !state.content_cache.is_session_data_stale(&cache_key, TAB_CACHE_TTL_MS) {
         if let Some(cached_val) = state.content_cache.get_home_session_data(&cache_key) {
             if let Ok(mut cached_resp) = serde_json::from_value::<TabDataResponse>(cached_val) {
@@ -678,19 +680,57 @@ pub async fn get_tab_data(
         }
     }
 
-    let mut trending_movies = state.db.get_trending_movies(20).unwrap_or_default();
+    let is_allowed_movie = |m: &Movie| -> bool {
+        !content_filters::should_exclude_movie_category(m.category.as_deref())
+            && !content_filters::is_adult_content(Some(&m.name), m.category.as_deref())
+    };
+    let is_allowed_series = |s: &Series| -> bool {
+        !content_filters::should_exclude_series_category(s.category.as_deref())
+            && !content_filters::is_hidden_series_name(&s.name)
+            && !content_filters::is_adult_content(Some(&s.name), s.category.as_deref())
+    };
+
+    let mut trending_movies: Vec<Movie> = state
+        .db
+        .get_trending_movies(40)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(&is_allowed_movie)
+        .take(20)
+        .collect();
     if trending_movies.is_empty() {
-        trending_movies = state.db.get_fully_enriched_movies(20).unwrap_or_default();
+        trending_movies = state
+            .db
+            .get_fully_enriched_movies(40)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(&is_allowed_movie)
+            .take(20)
+            .collect();
     }
-    if trending_movies.is_empty() {
+    if trending_movies.is_empty() && norm_tab != "HOME" {
         trending_movies = recent_movies.iter().take(20).cloned().collect();
     }
 
-    let mut trending_series = state.db.get_trending_series(20).unwrap_or_default();
+    let mut trending_series: Vec<Series> = state
+        .db
+        .get_trending_series(40)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(&is_allowed_series)
+        .take(20)
+        .collect();
     if trending_series.is_empty() {
-        trending_series = state.db.get_fully_enriched_series(20).unwrap_or_default();
+        trending_series = state
+            .db
+            .get_fully_enriched_series(40)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(&is_allowed_series)
+            .take(20)
+            .collect();
     }
-    if trending_series.is_empty() {
+    if trending_series.is_empty() && norm_tab != "HOME" {
         trending_series = recent_series.iter().take(20).cloned().collect();
     }
 
@@ -894,21 +934,52 @@ pub async fn get_tab_data(
             }
         }
         if vod_slides.len() < MIN_HERO_BEFORE_FALLBACK {
-            for m in &recent_movies {
+            for g in &genre_rows {
+                for m in &g.movies {
+                    if vod_slides.len() >= MIN_HERO_BEFORE_FALLBACK {
+                        break;
+                    }
+                    if !watched_movie_set.contains(&m.id)
+                        && !should_exclude_from_hero(&m.name, m.category.as_deref())
+                        && seen_vod.insert(("movie", m.id))
+                    {
+                        vod_slides.push(HeroSlideDto {
+                            kind: "movie".to_string(),
+                            movie: Some(m.clone()),
+                            series: None,
+                            serie_a_match: None,
+                            watch_progress: progress_by_movie.get(&m.id).cloned(),
+                            resume_season: None,
+                            resume_episode: None,
+                            is_cw_derived: false,
+                        });
+                    }
+                }
                 if vod_slides.len() >= MIN_HERO_BEFORE_FALLBACK {
                     break;
                 }
-                if !watched_movie_set.contains(&m.id) && seen_vod.insert(("movie", m.id)) {
-                    vod_slides.push(HeroSlideDto {
-                        kind: "movie".to_string(),
-                        movie: Some(m.clone()),
-                        series: None,
-                        serie_a_match: None,
-                        watch_progress: None,
-                        resume_season: None,
-                        resume_episode: None,
-                        is_cw_derived: false,
-                    });
+                for sr in &g.series {
+                    if vod_slides.len() >= MIN_HERO_BEFORE_FALLBACK {
+                        break;
+                    }
+                    if !watched_series_set.contains(&sr.id)
+                        && !should_exclude_from_hero(&sr.name, sr.category.as_deref())
+                        && seen_vod.insert(("series", sr.id))
+                    {
+                        vod_slides.push(HeroSlideDto {
+                            kind: "series".to_string(),
+                            movie: None,
+                            series: Some(sr.clone()),
+                            serie_a_match: None,
+                            watch_progress: progress_by_series.get(&sr.id).cloned(),
+                            resume_season: None,
+                            resume_episode: None,
+                            is_cw_derived: false,
+                        });
+                    }
+                }
+                if vod_slides.len() >= MIN_HERO_BEFORE_FALLBACK {
+                    break;
                 }
             }
         }

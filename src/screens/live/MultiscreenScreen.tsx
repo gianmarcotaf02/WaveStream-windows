@@ -10,7 +10,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { GlassDialog, GlassSurface } from "../../components";
+import { GlassDialog, GlassSurface, WindowTitleBar } from "../../components";
 import { Channel, tauriApi } from "../../api/tauri";
 import { NavProps } from "../../navigation/routes";
 
@@ -263,6 +263,17 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
         color: "var(--text-primary)",
       }}
     >
+      <WindowTitleBar
+        title="Multiscreen"
+        style={{
+          position: "fixed",
+          top: 0,
+          left: 0,
+          right: 0,
+          zIndex: 120,
+          background: "rgba(4, 7, 12, 0.62)",
+        }}
+      />
       {/* Empty state when no channels are selected */}
       {slots.length === 0 ? (
         <div
@@ -377,7 +388,7 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
               <div
                 style={{
                   position: "absolute",
-                  top: 12,
+                  top: 46,
                   left: 12,
                   right: 12,
                   display: "flex",
@@ -491,7 +502,7 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
         <div
           style={{
             position: "absolute",
-            top: 14,
+            top: 46,
             left: "50%",
             transform: "translateX(-50%)",
             zIndex: 30,

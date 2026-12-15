@@ -708,36 +708,6 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                   />
                 )}
 
-                {(homeData?.recentMovies?.length ?? 0) > 0 && (
-                  <TvCarouselRow
-                    row={{
-                      id: "recent-movies",
-                      title: "Film recenti",
-                      items: (homeData?.recentMovies ?? []).map((m) =>
-                        movieToCard(m, favoriteKeys, watchedKeys)
-                      ),
-                      showSeeAll: true,
-                    }}
-                    onItemClick={handleCarouselItemClick}
-                    onSeeAllClick={() => nav.navigate({ name: "film" })}
-                  />
-                )}
-
-                {(homeData?.recentSeries?.length ?? 0) > 0 && (
-                  <TvCarouselRow
-                    row={{
-                      id: "recent-series",
-                      title: "Serie TV recenti",
-                      items: (homeData?.recentSeries ?? []).map((s) =>
-                        seriesToCard(s, favoriteKeys, watchedKeys)
-                      ),
-                      showSeeAll: true,
-                    }}
-                    onItemClick={handleCarouselItemClick}
-                    onSeeAllClick={() => nav.navigate({ name: "series" })}
-                  />
-                )}
-
                 {(homeData?.genreRows ?? []).map((gRow) => {
                   const mixed: CarouselItemData[] = [];
                   const maxLen = Math.max(gRow.movies.length, gRow.series.length);
@@ -762,61 +732,6 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                     />
                   );
                 })}
-
-                {(homeData?.favoriteChannels?.length ?? 0) > 0 && (
-                  <TvCarouselRow
-                    row={{
-                      id: "fav-channels",
-                      title: "Canali preferiti",
-                      items: (homeData?.favoriteChannels ?? []).map((c) =>
-                        channelToCard(c, favoriteKeys)
-                      ),
-                      showSeeAll: true,
-                    }}
-                    onItemClick={handleCarouselItemClick}
-                    onSeeAllClick={() => nav.navigate({ name: "live" })}
-                  />
-                )}
-
-                {(homeData?.categoriesMovies?.length ?? 0) > 0 && (
-                  <TvCarouselRow
-                    row={{
-                      id: "cat-movies",
-                      title: "Categorie Film",
-                      items: (homeData?.categoriesMovies ?? []).map(
-                        categoryToCard
-                      ),
-                      showSeeAll: true,
-                    }}
-                    onItemClick={handleCarouselItemClick}
-                    onSeeAllClick={() =>
-                      nav.navigate({
-                        name: "allCategories",
-                        contentType: "movies",
-                      })
-                    }
-                  />
-                )}
-
-                {(homeData?.categoriesSeries?.length ?? 0) > 0 && (
-                  <TvCarouselRow
-                    row={{
-                      id: "cat-series",
-                      title: "Categorie Serie TV",
-                      items: (homeData?.categoriesSeries ?? []).map(
-                        categoryToCard
-                      ),
-                      showSeeAll: true,
-                    }}
-                    onItemClick={handleCarouselItemClick}
-                    onSeeAllClick={() =>
-                      nav.navigate({
-                        name: "allCategories",
-                        contentType: "series",
-                      })
-                    }
-                  />
-                )}
               </div>
             )}
 

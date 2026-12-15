@@ -11,7 +11,7 @@ import {
   Tv,
   X,
 } from "lucide-react";
-import { AuroraBackground, GlassCard, GlassSurface, WaveForm } from "../../components";
+import { AuroraBackground, GlassCard, GlassSurface, WaveForm, WindowTitleBar } from "../../components";
 import { Category, Channel, EpgProgram, tauriApi } from "../../api/tauri";
 import { NavProps } from "../../navigation/routes";
 import { EPGScreen } from "./EPGScreen";
@@ -366,11 +366,24 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
         width: "100%",
         height: "100%",
         display: "flex",
+        flexDirection: "column",
         overflow: "hidden",
         color: "var(--text-primary)",
       }}
     >
       <AuroraBackground />
+      <WindowTitleBar title="TV Live" />
+
+      <div
+        style={{
+          position: "relative",
+          zIndex: 10,
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          overflow: "hidden",
+        }}
+      >
 
       {/* Left Categories Sidebar */}
       <aside
@@ -1031,6 +1044,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
           </div>
         )}
       </main>
+      </div>
 
       {/* Subtle Toast */}
       {toastMsg && (

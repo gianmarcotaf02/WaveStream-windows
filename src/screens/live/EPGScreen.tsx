@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, CalendarClock, Radio, RefreshCw, Tv } from "lucide-react";
-import { AuroraBackground, GlassSurface, WaveForm } from "../../components";
+import { AuroraBackground, GlassSurface, WaveForm, WindowTitleBar } from "../../components";
 import { Channel, EpgProgram, tauriApi } from "../../api/tauri";
 import { NavProps } from "../../navigation/routes";
 
@@ -282,6 +282,7 @@ export const EPGScreen: React.FC<EPGScreenProps> = ({
       }}
     >
       {!embedded && <AuroraBackground />}
+      {!embedded && <WindowTitleBar title="Guida TV (EPG)" />}
 
       {/* Top Toolbar */}
       <div
