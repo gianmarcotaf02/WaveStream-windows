@@ -42,10 +42,12 @@ interface BackdropLayer {
 
 export interface HeroAmbientBackdropProps {
   slide: HeroSlide | null;
+  scrollFade?: number;
 }
 
 export const HeroAmbientBackdrop: React.FC<HeroAmbientBackdropProps> = ({
   slide,
+  scrollFade = 0,
 }) => {
   const targetKey = getSlideBackdropKey(slide);
 
@@ -245,7 +247,19 @@ export const HeroAmbientBackdrop: React.FC<HeroAmbientBackdropProps> = ({
           inset: 0,
           zIndex: 11,
           background:
-            "linear-gradient(180deg, rgba(4, 7, 12, 0) 0%, rgba(4, 7, 12, 0) 46%, rgba(4, 7, 12, 0.80) 78%, rgba(4, 7, 12, 1) 100%)",
+            "linear-gradient(180deg, rgba(4, 7, 12, 0) 0%, rgba(4, 7, 12, 0.12) 38%, rgba(4, 7, 12, 0.84) 72%, rgba(4, 7, 12, 1) 96%)",
+          pointerEvents: "none",
+        }}
+      />
+
+      {/* Scroll-reactive dark veil so scrolled carousels stay readable */}
+      <div
+        style={{
+          position: "absolute",
+          inset: 0,
+          zIndex: 12,
+          background: "#04070C",
+          opacity: Math.min(0.92, Math.max(0, scrollFade) * 0.92),
           pointerEvents: "none",
         }}
       />

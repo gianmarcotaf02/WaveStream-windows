@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bookmark,
   Check,
@@ -118,6 +118,8 @@ export const MainScreen: React.FC<MainScreenProps> = ({
 }) => {
   const [selectedTab, setSelectedTab] = useState<MainTab>(initialTab);
   const [heroSlideIndex, setHeroSlideIndex] = useState(0);
+  const [scrollFade, setScrollFade] = useState(0);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<Profile | null>(null);
   const [tabCache, setTabCache] = useState<Partial<Record<"HOME" | "MOVIES" | "SERIES", TabDataResponse>>>({});
@@ -146,6 +148,11 @@ export const MainScreen: React.FC<MainScreenProps> = ({
   useEffect(() => {
     setSelectedTab(initialTab);
   }, [initialTab]);
+
+  useEffect(() => {
+    setScrollFade(0);
+    scrollContainerRef.current?.scrollTo({ top: 0 });
+  }, [selectedTab]);
 
   const activeBackendTab: "HOME" | "MOVIES" | "SERIES" =
     selectedTab === "MOVIES"
@@ -625,6 +632,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
           selectedTab === "SERIES") && (
           <HeroAmbientBackdrop
             slide={heroSlides[heroSlideIndex] ?? heroSlides[0] ?? null}
+            scrollFade={scrollFade}
           />
         )}
 
@@ -633,6 +641,10 @@ export const MainScreen: React.FC<MainScreenProps> = ({
       </div>
 
       <div
+        ref={scrollContainerRef}
+        onScroll={(e) => {
+          setScrollFade(Math.min(1, e.currentTarget.scrollTop / 320));
+        }}
         style={{
           position: "relative",
           zIndex: 10,
@@ -678,7 +690,13 @@ export const MainScreen: React.FC<MainScreenProps> = ({
 
             {/* TAB: HOME */}
             {selectedTab === "HOME" && (
-              <div>
+              <div
+                style={{
+                  background:
+                    "linear-gradient(180deg, rgba(4, 7, 12, 0) 0%, rgba(4, 7, 12, 0.72) 72px, rgba(4, 7, 12, 0.94) 190px, #04070C 320px)",
+                  paddingTop: 4,
+                }}
+              >
                 <ContinueWatchingCarousel
                   items={continueWatchingItems}
                   onItemClick={handleContinueClick}
@@ -737,7 +755,13 @@ export const MainScreen: React.FC<MainScreenProps> = ({
 
             {/* TAB: MOVIES */}
             {selectedTab === "MOVIES" && (
-              <div>
+              <div
+                style={{
+                  background:
+                    "linear-gradient(180deg, rgba(4, 7, 12, 0) 0%, rgba(4, 7, 12, 0.72) 72px, rgba(4, 7, 12, 0.94) 190px, #04070C 320px)",
+                  paddingTop: 4,
+                }}
+              >
                 <ContinueWatchingCarousel
                   items={continueWatchingItems.filter((i) => !i.isSeries)}
                   onItemClick={handleContinueClick}
@@ -810,7 +834,13 @@ export const MainScreen: React.FC<MainScreenProps> = ({
 
             {/* TAB: SERIES */}
             {selectedTab === "SERIES" && (
-              <div>
+              <div
+                style={{
+                  background:
+                    "linear-gradient(180deg, rgba(4, 7, 12, 0) 0%, rgba(4, 7, 12, 0.72) 72px, rgba(4, 7, 12, 0.94) 190px, #04070C 320px)",
+                  paddingTop: 4,
+                }}
+              >
                 <ContinueWatchingCarousel
                   items={continueWatchingItems.filter((i) => i.isSeries)}
                   onItemClick={handleContinueClick}

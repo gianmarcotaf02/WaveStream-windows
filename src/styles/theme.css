@@ -224,6 +224,15 @@ h1, h2, h3, h4, h5, h6,
   font-family: var(--font-display);
 }
 
+button,
+input,
+select,
+textarea,
+optgroup,
+option {
+  font-family: inherit;
+}
+
 ::selection {
   background: rgba(var(--accent-rgb), 0.35);
   color: var(--text-primary);

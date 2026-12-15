@@ -10,6 +10,7 @@ use crate::commands::{AppState, SyncProgressEvent};
 use crate::db::models::{Movie, Playlist, SerieAMatch as DbSerieAMatch, Series};
 use crate::db::now_millis;
 use crate::enrichment::tmdb::TmdbItem;
+use crate::iptv::content_filters;
 
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const SERIE_A_TTL_MS: i64 = 4 * 60 * 60 * 1000;
@@ -332,21 +333,45 @@ pub async fn run_loading_pipeline(
     }
 
     // Step C: TMDB Weekly Trending (3 pagine) con TTL 7 giorni
+    let is_allowed_movie = |m: &Movie| -> bool {
+        !content_filters::should_exclude_movie_category(m.category.as_deref())
+            && !content_filters::is_adult_content(Some(&m.name), m.category.as_deref())
+    };
+    let is_allowed_series = |s: &Series| -> bool {
+        !content_filters::should_exclude_series_category(s.category.as_deref())
+            && !content_filters::is_hidden_series_name(&s.name)
+            && !content_filters::is_adult_content(Some(&s.name), s.category.as_deref())
+    };
+
     let all_movies: Vec<Movie> = playlists
         .iter()
         .flat_map(|pl| state.db.get_movies_by_playlist(pl.id, false).unwrap_or_default())
+        .filter(|m| is_allowed_movie(m))
         .collect();
     let all_series: Vec<Series> = playlists
         .iter()
         .flat_map(|pl| state.db.get_series_by_playlist(pl.id, false).unwrap_or_default())
+        .filter(|s| is_allowed_series(s))
         .collect();
-    let cur_trending_m = state.db.get_trending_movies(1).unwrap_or_default();
-    let cur_trending_s = state.db.get_trending_series(1).unwrap_or_default();
+    let allowed_trending_m_count = state
+        .db
+        .get_trending_movies(20)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(&is_allowed_movie)
+        .count();
+    let allowed_trending_s_count = state
+        .db
+        .get_trending_series(20)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(&is_allowed_series)
+        .count();
     let need_trending = force
         || prefs.tmdb_popular_last_update <= 0
         || (now - prefs.tmdb_popular_last_update > WEEK_MS)
-        || (cur_trending_m.is_empty() && all_movies.len() > 50)
-        || (cur_trending_s.is_empty() && all_series.len() > 50);
+        || (allowed_trending_m_count < 5 && all_movies.len() > 50)
+        || (allowed_trending_s_count < 5 && all_series.len() > 50);
 
     let tmdb = state.effective_tmdb();
 
@@ -452,14 +477,20 @@ pub async fn run_loading_pipeline(
     }
 
     // Step D: Enrichment Batch Parallelo (batch da 5) per Trending Movies & Series
-    let trending_movies = state
+    let trending_movies: Vec<Movie> = state
         .db
         .get_trending_movies(MAX_ENRICH_TRENDING)
-        .unwrap_or_default();
-    let trending_series = state
+        .unwrap_or_default()
+        .into_iter()
+        .filter(&is_allowed_movie)
+        .collect();
+    let trending_series: Vec<Series> = state
         .db
         .get_trending_series(MAX_ENRICH_TRENDING)
-        .unwrap_or_default();
+        .unwrap_or_default()
+        .into_iter()
+        .filter(&is_allowed_series)
+        .collect();
 
     let movies_to_enrich: Vec<Movie> = trending_movies
         .iter()
