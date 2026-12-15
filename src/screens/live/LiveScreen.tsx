@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
   CalendarRange,
@@ -21,6 +21,31 @@ const ALL_CATEGORY = "Tutti i canali";
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const ALL_CHANNELS_PAGE_SIZE = 400;
 const FAV_CAT_STORAGE_KEY = "wavestream_fav_live_categories";
+
+interface LiveReturnState {
+  category: string;
+  channelId: number;
+  viewMode: "grid" | "epg";
+  searchQuery: string;
+  loadedCount: number;
+}
+
+let lastLiveReturnState: LiveReturnState | null = null;
+
+export function updateLastLiveReturnChannel(
+  channelId: number,
+  category?: string | null
+): void {
+  if (!lastLiveReturnState) return;
+  lastLiveReturnState.channelId = channelId;
+  if (
+    category &&
+    lastLiveReturnState.category !== ALL_CATEGORY &&
+    lastLiveReturnState.category !== RECENT_CATEGORY
+  ) {
+    lastLiveReturnState.category = category;
+  }
+}
 
 function loadStoredFavoriteCategories(): Set<string> {
   try {
@@ -49,17 +74,29 @@ function formatHm(ms: number): string {
 }
 
 export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
+  const initialReturnRef = useRef<LiveReturnState | null>(lastLiveReturnState);
+  const pendingFocusChannelIdRef = useRef<number | null>(
+    lastLiveReturnState?.channelId ?? null
+  );
   const [categories, setCategories] = useState<Category[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<string>(ALL_CATEGORY);
+  const [selectedCategory, setSelectedCategory] = useState<string>(
+    () => initialReturnRef.current?.category ?? ALL_CATEGORY
+  );
   const [channels, setChannels] = useState<Channel[]>([]);
   const [recentChannelIds, setRecentChannelIds] = useState<number[]>([]);
   const [favoriteCategories, setFavoriteCategories] = useState<Set<string>>(() =>
     loadStoredFavoriteCategories()
   );
   const [currentPrograms, setCurrentPrograms] = useState<Record<number, EpgProgram | null>>({});
-  const [searchQuery, setSearchQuery] = useState<string>("");
-  const [debouncedSearch, setDebouncedSearch] = useState<string>("");
-  const [viewMode, setViewMode] = useState<"grid" | "epg">("grid");
+  const [searchQuery, setSearchQuery] = useState<string>(
+    () => initialReturnRef.current?.searchQuery ?? ""
+  );
+  const [debouncedSearch, setDebouncedSearch] = useState<string>(
+    () => initialReturnRef.current?.searchQuery ?? ""
+  );
+  const [viewMode, setViewMode] = useState<"grid" | "epg">(
+    () => initialReturnRef.current?.viewMode ?? "grid"
+  );
   const [loading, setLoading] = useState<boolean>(true);
   const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [hasMore, setHasMore] = useState<boolean>(false);
@@ -115,7 +152,10 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
           .map((h) => h.contentId);
         setRecentChannelIds(Array.from(new Set(recentIds)));
 
-        if (prefs?.liveLayoutMode === "timeline" || prefs?.liveLayoutMode === "epg") {
+        if (
+          !initialReturnRef.current &&
+          (prefs?.liveLayoutMode === "timeline" || prefs?.liveLayoutMode === "epg")
+        ) {
           setViewMode("epg");
         }
       })
@@ -176,16 +216,20 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
         }
 
         if (selectedCategory === ALL_CATEGORY) {
+          const initialLimit = Math.max(
+            ALL_CHANNELS_PAGE_SIZE,
+            initialReturnRef.current?.loadedCount ?? ALL_CHANNELS_PAGE_SIZE
+          );
           const chunk = await tauriApi.getChannels(
             undefined,
             undefined,
-            ALL_CHANNELS_PAGE_SIZE,
+            initialLimit,
             0
           );
           if (cancelled) return;
           setChannels(chunk.filter((c) => !c.isHidden));
           setAllOffset(chunk.length);
-          setHasMore(chunk.length === ALL_CHANNELS_PAGE_SIZE);
+          setHasMore(chunk.length === initialLimit);
           return;
         }
 
@@ -349,8 +393,47 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
     };
   }, [filteredChannels, viewMode]);
 
+  const handleGoBack = useCallback(() => {
+    lastLiveReturnState = null;
+    goBack();
+  }, [goBack]);
+
+  useEffect(() => {
+    const targetId = pendingFocusChannelIdRef.current;
+    if (targetId === null || loading || viewMode !== "grid") return;
+    if (filteredChannels.length === 0) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const selectedCatEl = document.querySelector<HTMLElement>(
+        '[data-live-category-selected="true"]'
+      );
+      selectedCatEl?.scrollIntoView({ block: "nearest", behavior: "instant" });
+
+      const el = document.querySelector<HTMLElement>(
+        `[data-live-channel-id="${targetId}"]`
+      );
+      if (el) {
+        el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+        document.body.classList.add("keyboard-nav");
+        el.focus({ preventScroll: true });
+      }
+      pendingFocusChannelIdRef.current = null;
+      initialReturnRef.current = null;
+      lastLiveReturnState = null;
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [loading, filteredChannels, viewMode, categories]);
+
   const openChannel = (channel: Channel, prog?: EpgProgram | null) => {
     const activeProg = prog ?? currentPrograms[channel.id] ?? null;
+    lastLiveReturnState = {
+      category: selectedCategory,
+      channelId: channel.id,
+      viewMode,
+      searchQuery,
+      loadedCount: Math.max(ALL_CHANNELS_PAGE_SIZE, channels.length),
+    };
     navigate({
       name: "player",
       contentType: "CHANNEL",
@@ -415,7 +498,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
         >
           <button
             type="button"
-            onClick={goBack}
+            onClick={handleGoBack}
             className="glass-card tv-focus-pill"
             style={{
               width: 38,
@@ -453,6 +536,9 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
           <button
             type="button"
             onClick={() => setSelectedCategory(RECENT_CATEGORY)}
+            data-live-category-selected={
+              selectedCategory === RECENT_CATEGORY ? "true" : undefined
+            }
             className="tv-focus-sidebar"
             style={{
               width: "100%",
@@ -488,6 +574,9 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
           <button
             type="button"
             onClick={() => setSelectedCategory(ALL_CATEGORY)}
+            data-live-category-selected={
+              selectedCategory === ALL_CATEGORY ? "true" : undefined
+            }
             className="tv-focus-sidebar"
             style={{
               width: "100%",
@@ -550,6 +639,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
                 type="button"
                 onClick={() => setSelectedCategory(cat.name)}
                 onContextMenu={(e) => handleToggleFavoriteCategory(e, cat.name)}
+                data-live-category-selected={isSelected ? "true" : undefined}
                 className="tv-focus-sidebar"
                 style={{
                   width: "100%",
@@ -872,6 +962,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
               return (
                 <GlassCard
                   key={ch.id}
+                  data-live-channel-id={ch.id}
                   className="perf-channel-card"
                   onClick={() => openChannel(ch, prog)}
                   style={{

@@ -582,14 +582,44 @@ body.keyboard-nav textarea:focus {
   animation: heroSlideOutToRight 240ms ease-out both;
 }
 
+@keyframes detailsScreenFadeIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes detailsContentDissolve {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.details-screen-enter {
+  animation: detailsScreenFadeIn 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.details-content-enter {
+  animation: detailsContentDissolve 420ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .trivia-card-enter,
   .trivia-card-exit,
   .hero-enter-next,
   .hero-enter-prev,
   .hero-exit-next,
-  .hero-exit-prev {
-    animation: none;
+  .hero-exit-prev,
+  .details-screen-enter,
+  .details-content-enter {
+    animation: none !important;
   }
 
   .live-badge-pulse {

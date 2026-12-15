@@ -129,6 +129,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
   const [plotExpanded, setPlotExpanded] = useState(false);
   const [logoFailed, setLogoFailed] = useState(false);
+  const [backdropLoaded, setBackdropLoaded] = useState(false);
 
   const castRowRef = useRef<HTMLDivElement | null>(null);
   const episodesRowRef = useRef<HTMLDivElement | null>(null);
@@ -393,6 +394,10 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   useEffect(() => {
     setLogoFailed(false);
   }, [logoUrl]);
+
+  useEffect(() => {
+    setBackdropLoaded(false);
+  }, [backdropUrl]);
 
   const certification = isMovie
     ? movieData?.tmdb?.certification || movieData?.movie.tmdbAgeRating
@@ -854,6 +859,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
   return (
     <div
+      className="details-screen-enter"
       style={{
         position: "relative",
         width: "100vw",
@@ -893,12 +899,18 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
             <img
               src={backdropUrl}
               alt=""
+              decoding="async"
+              onLoad={() => setBackdropLoaded(true)}
               style={{
                 width: "100%",
                 height: "100%",
                 objectFit: "cover",
                 objectPosition: "center 22%",
                 filter: "saturate(1.08)",
+                opacity: backdropLoaded ? 1 : 0,
+                transform: backdropLoaded ? "scale(1)" : "scale(1.03)",
+                transition:
+                  "opacity 520ms cubic-bezier(0.22, 1, 0.36, 1), transform 620ms cubic-bezier(0.22, 1, 0.36, 1)",
               }}
             />
             <div
@@ -1008,6 +1020,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           </div>
         ) : (
           <div
+            className="details-content-enter"
             style={{
               position: "relative",
               zIndex: 2,

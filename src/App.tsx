@@ -222,6 +222,7 @@ export default function App() {
     case "details":
       return (
         <DetailsScreen
+          key={`${current.contentType}-${current.contentId}`}
           {...nav}
           contentType={current.contentType}
           contentId={current.contentId}

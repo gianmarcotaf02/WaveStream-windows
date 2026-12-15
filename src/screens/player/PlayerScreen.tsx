@@ -26,6 +26,7 @@ import {
   X,
 } from "lucide-react";
 import { GlassDialog, GlassSurface, WaveForm, WindowTitleBar } from "../../components";
+import { updateLastLiveReturnChannel } from "../live/LiveScreen";
 import {
   Channel,
   ContentType,
@@ -925,6 +926,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
 
   // In-place Live Zapping
   const handleZapChannel = (ch: Channel) => {
+    updateLastLiveReturnChannel(ch.id, ch.category);
     setActiveMedia((prev) => ({
       ...prev,
       contentType: "CHANNEL",
