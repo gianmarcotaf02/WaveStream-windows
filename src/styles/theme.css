@@ -416,11 +416,17 @@ body.keyboard-nav [tabindex]:not([tabindex="-1"]):not(.tv-focus):not(.tv-focus-p
     0 0 18px rgba(var(--accent-rgb), 0.36);
 }
 
-body.keyboard-nav input:focus,
+body.keyboard-nav input:not(.spotlight-input):focus,
 body.keyboard-nav textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
   box-shadow: 0 0 0 4px rgba(var(--accent-rgb), 0.20);
+}
+
+.spotlight-input:focus,
+.spotlight-input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 /* ==========================================================================
@@ -610,6 +616,77 @@ body.keyboard-nav textarea:focus {
   animation: detailsContentDissolve 420ms cubic-bezier(0.22, 1, 0.36, 1) 40ms both;
 }
 
+@keyframes spotlightBackdropIn {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes spotlightBackdropOut {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes spotlightPanelIn {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes spotlightPanelOut {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.97);
+  }
+}
+
+@keyframes spotlightResultsFade {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.spotlight-backdrop-in {
+  animation: spotlightBackdropIn 220ms ease-out both;
+}
+
+.spotlight-backdrop-out {
+  animation: spotlightBackdropOut 160ms ease-in both;
+}
+
+.spotlight-panel-in {
+  animation: spotlightPanelIn 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.spotlight-panel-out {
+  animation: spotlightPanelOut 160ms ease-in both;
+}
+
+.spotlight-results-fade {
+  animation: spotlightResultsFade 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .trivia-card-enter,
   .trivia-card-exit,
@@ -618,7 +695,12 @@ body.keyboard-nav textarea:focus {
   .hero-exit-next,
   .hero-exit-prev,
   .details-screen-enter,
-  .details-content-enter {
+  .details-content-enter,
+  .spotlight-backdrop-in,
+  .spotlight-backdrop-out,
+  .spotlight-panel-in,
+  .spotlight-panel-out,
+  .spotlight-results-fade {
     animation: none !important;
   }
 

@@ -183,7 +183,7 @@ pub trait PlaylistStore: Send + Sync {
 /// Manages playlist import, refresh (with anti-wipe safety guard), in-place credential updates, and episode loading.
 pub struct PlaylistRepository {
     store: Arc<dyn PlaylistStore>,
-    xtream: XtreamClient,
+    pub xtream: XtreamClient,
     m3u_parser: M3UParser,
     name_parser: ContentNameParser,
     unification: MovieUnificationService,

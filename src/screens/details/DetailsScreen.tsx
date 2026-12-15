@@ -109,6 +109,9 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
   // Dialogs
   const [showQualityDialog, setShowQualityDialog] = useState(false);
+  const [probedHeights, setProbedHeights] = useState<Record<number, number>>({});
+  const [probingProviderId, setProbingProviderId] = useState<number | null>(null);
+  const [failedProbeIds, setFailedProbeIds] = useState<Set<number>>(new Set());
   const [showListsDialog, setShowListsDialog] = useState(false);
   const [customGroups, setCustomGroups] = useState<CustomGroup[]>([]);
   const [selectedGroupIds, setSelectedGroupIds] = useState<Set<number>>(new Set());
@@ -857,6 +860,50 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
   const providers: StreamProvider[] = movieData?.providers || [];
 
+  useEffect(() => {
+    if (!showQualityDialog || providers.length === 0) return;
+    let cancelled = false;
+    const pending = providers.filter(
+      (p) =>
+        p.id > 0 &&
+        (p.detectedHeight ?? 0) <= 0 &&
+        !(p.id in probedHeights) &&
+        !failedProbeIds.has(p.id)
+    );
+    if (pending.length === 0) return;
+
+    const runProbes = async () => {
+      for (const p of pending) {
+        if (cancelled) break;
+        setProbingProviderId(p.id);
+        try {
+          const height = await tauriApi.probeStreamProviderQuality(p.id);
+          if (cancelled) break;
+          if (height && height > 0) {
+            setProbedHeights((prev) => ({ ...prev, [p.id]: height }));
+          } else {
+            setFailedProbeIds((prev) => new Set(prev).add(p.id));
+          }
+        } catch {
+          if (!cancelled) {
+            setFailedProbeIds((prev) => new Set(prev).add(p.id));
+          }
+        } finally {
+          if (!cancelled) {
+            setProbingProviderId((cur) => (cur === p.id ? null : cur));
+          }
+        }
+        await new Promise((r) => setTimeout(r, 150));
+      }
+    };
+
+    runProbes();
+    return () => {
+      cancelled = true;
+      setProbingProviderId(null);
+    };
+  }, [showQualityDialog, providers, probedHeights, failedProbeIds]);
+
   return (
     <div
       className="details-screen-enter"
@@ -949,6 +996,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               alignItems: "center",
               justifyContent: "center",
               color: "var(--text-primary)",
+              background: "rgba(4, 7, 12, 0.62)",
               cursor: "pointer",
             }}
           >
@@ -1633,62 +1681,140 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
           Scegli sorgente e qualita
         </h2>
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {providers.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => {
-                setShowQualityDialog(false);
-                playMovieWithUrl(p.streamUrl);
-              }}
-              className="glass-surface tv-focus-pill"
-              style={{
-                width: "100%",
-                padding: "12px 14px",
-                borderRadius: 12,
-                border: "none",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                gap: 12,
-                cursor: "pointer",
-                textAlign: "left",
-                color: "var(--text-primary)",
-              }}
-            >
-              <div style={{ minWidth: 0 }}>
-                <div
-                  style={{
-                    fontWeight: 600,
-                    fontSize: 14,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  {p.providerName || p.originalName}
-                </div>
-                <div style={{ fontSize: 12, color: "var(--text-tertiary)", marginTop: 2 }}>
-                  {[p.resolution, p.language, p.isHdr ? "HDR" : null]
-                    .filter(Boolean)
-                    .join(" · ") || "Stream standard"}
-                </div>
-              </div>
-              <span
+          {providers.map((p) => {
+            const measuredHeight = probedHeights[p.id] ?? p.detectedHeight ?? null;
+            const isProbing = probingProviderId === p.id;
+            const detectedLabel =
+              measuredHeight && measuredHeight > 0
+                ? measuredHeight >= 2160
+                  ? "4K"
+                  : measuredHeight >= 1440
+                    ? "1440p"
+                    : measuredHeight >= 1080
+                      ? "1080p"
+                      : measuredHeight >= 720
+                        ? "720p"
+                        : measuredHeight >= 576
+                          ? "576p"
+                          : measuredHeight >= 480
+                            ? "480p"
+                            : `${measuredHeight}p`
+                : null;
+            const declaredLabel =
+              p.is4K || p.quality === "UHD_4K" || p.quality === "UHD"
+                ? "4K"
+                : p.quality === "FHD"
+                  ? "FHD"
+                  : p.quality === "HD"
+                    ? "HD"
+                    : p.quality === "SD"
+                      ? "SD"
+                      : p.quality === "AUTO"
+                        ? "AUTO"
+                        : p.resolution || null;
+            const badgeText = isProbing
+              ? "Verifica..."
+              : detectedLabel || declaredLabel;
+            const metaParts = [
+              p.language,
+              p.isHdr ? "HDR" : null,
+              p.isExtended ? "Extended" : null,
+              p.containerExtension ? p.containerExtension.toUpperCase() : null,
+            ].filter(Boolean);
+
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => {
+                  setShowQualityDialog(false);
+                  playMovieWithUrl(p.streamUrl);
+                }}
+                className="glass-surface tv-focus-pill"
                 style={{
-                  padding: "4px 10px",
-                  borderRadius: 9999,
-                  background: "rgba(var(--accent-rgb), 0.22)",
-                  color: "var(--accent-light)",
-                  fontSize: 12,
-                  fontWeight: 700,
-                  flexShrink: 0,
+                  width: "100%",
+                  padding: "12px 14px",
+                  borderRadius: 12,
+                  border: "none",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: 12,
+                  cursor: "pointer",
+                  textAlign: "left",
+                  color: "var(--text-primary)",
                 }}
               >
-                {p.is4K ? "4K" : p.quality}
-              </span>
-            </button>
-          ))}
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      fontWeight: 600,
+                      fontSize: 14,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {p.originalName || p.providerName}
+                  </div>
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: 6,
+                      fontSize: 12,
+                      color: "var(--text-tertiary)",
+                      marginTop: 4,
+                    }}
+                  >
+                    {p.category && (
+                      <span
+                        style={{
+                          padding: "2px 7px",
+                          borderRadius: 6,
+                          background: "rgba(255, 255, 255, 0.08)",
+                          color: "var(--text-secondary)",
+                          fontSize: 11,
+                          fontWeight: 600,
+                        }}
+                      >
+                        {p.category}
+                      </span>
+                    )}
+                    {metaParts.length > 0 && (
+                      <span>{metaParts.join(" · ")}</span>
+                    )}
+                    {!p.category && metaParts.length === 0 && (
+                      <span>Stream VOD</span>
+                    )}
+                  </div>
+                </div>
+                {badgeText && (
+                  <span
+                    style={{
+                      padding: "4px 10px",
+                      borderRadius: 9999,
+                      background: detectedLabel
+                        ? "rgba(var(--accent-rgb), 0.28)"
+                        : "rgba(255, 255, 255, 0.10)",
+                      border: detectedLabel
+                        ? "1px solid rgba(var(--accent-rgb), 0.55)"
+                        : "1px solid rgba(255, 255, 255, 0.14)",
+                      color: detectedLabel
+                        ? "var(--accent-light)"
+                        : "var(--text-secondary)",
+                      fontSize: 12,
+                      fontWeight: 700,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {badgeText}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       </GlassDialog>
 
@@ -2092,13 +2218,18 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
 
 const MetaPill: React.FC<{ text: string }> = ({ text }) => (
   <span
-    className="glass-surface"
     style={{
       padding: "4px 12px",
       borderRadius: 9999,
       fontSize: 13,
       fontWeight: 600,
-      color: "var(--text-secondary)",
+      background: "rgba(4, 7, 12, 0.72)",
+      border: "1px solid rgba(255, 255, 255, 0.22)",
+      backdropFilter: "blur(10px)",
+      WebkitBackdropFilter: "blur(10px)",
+      boxShadow: "0 2px 10px rgba(0, 0, 0, 0.35)",
+      color: "#FFFFFF",
+      textShadow: "0 1px 2px rgba(0, 0, 0, 0.55)",
     }}
   >
     {text}
@@ -2146,8 +2277,9 @@ const ActionCircleButton: React.FC<{
     <span
       style={{
         fontSize: 11,
-        color: "var(--text-tertiary)",
+        color: "rgba(255, 255, 255, 0.88)",
         fontWeight: 500,
+        textShadow: "0 1px 4px rgba(0, 0, 0, 0.85)",
       }}
     >
       {label}

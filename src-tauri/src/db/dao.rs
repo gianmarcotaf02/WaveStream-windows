@@ -1340,6 +1340,18 @@ impl Database {
         })
     }
 
+    pub fn get_stream_provider_by_id(&self, provider_id: i64) -> Result<Option<StreamProvider>> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT id, movieId, seriesId, tmdbId, playlistId, streamUrl, originalName, category, categoryId, xtreamStreamId, containerExtension, logoUrl, year, quality, qualityRank, resolution, language, isExtended, isHdr, is4K, durationSeconds, providerName, playlistOrder, isPrimary, addedAt, lastUsedAt, detectedHeight, detectedAt
+                 FROM stream_providers WHERE id = ?1",
+                params![provider_id],
+                row_to_stream_provider,
+            )
+            .optional()
+        })
+    }
+
     pub fn get_stream_providers_for_movie(&self, movie_id: i64) -> Result<Vec<StreamProvider>> {
         self.with_conn(|conn| {
             let mut stmt = conn.prepare(

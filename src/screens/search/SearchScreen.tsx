@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, History, Search, Trash2, X } from "lucide-react";
+import { History, Search, Trash2, X } from "lucide-react";
 import { Category, Channel, Movie, Series, tauriApi } from "../../api/tauri";
 import {
   AuroraBackground,
@@ -45,10 +45,15 @@ function tmdbPoster(path?: string | null, fallback?: string | null): string | nu
   return fallback || null;
 }
 
-export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
+export const SearchScreen: React.FC<NavProps & { isOverlay?: boolean }> = ({
+  navigate,
+  goBack,
+  isOverlay = false,
+}) => {
   const [query, setQuery] = useState("");
   const [activeTab, setActiveTab] = useState<SearchFilterTab>("ALL");
   const [searchHistory, setSearchHistory] = useState<string[]>(() => loadSearchHistory());
+  const [closing, setClosing] = useState(false);
 
   const [movies, setMovies] = useState<Movie[]>([]);
   const [series, setSeries] = useState<Series[]>([]);
@@ -59,6 +64,16 @@ export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
+  const closingRef = useRef(false);
+
+  const handleClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setClosing(true);
+    window.setTimeout(() => {
+      goBack();
+    }, 160);
+  }, [goBack]);
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -76,16 +91,19 @@ export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
         if (query) {
           setQuery("");
+          inputRef.current?.focus();
         } else {
-          goBack();
+          handleClose();
         }
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [goBack, query]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [handleClose, query]);
 
   const recordHistory = useCallback((term: string) => {
     const clean = term.trim();
@@ -210,78 +228,77 @@ export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
   const showChannels = activeTab === "ALL" || activeTab === "CHANNEL";
   const showCategories = activeTab === "ALL" || activeTab === "CATEGORY";
 
+  const hasQuery = Boolean(query.trim());
+
   return (
     <div
       style={{
-        position: "relative",
-        width: "100vw",
-        height: "100vh",
+        position: "fixed",
+        inset: 0,
+        zIndex: 900,
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
       }}
     >
-      <AuroraBackground />
+      {!isOverlay && <AuroraBackground />}
       <WindowTitleBar title="Ricerca" />
 
+      {/* Spotlight frosted backdrop */}
       <div
+        onClick={(e) => {
+          if (e.target === e.currentTarget) handleClose();
+        }}
+        className={closing ? "spotlight-backdrop-out" : "spotlight-backdrop-in"}
         style={{
           position: "relative",
           zIndex: 1,
           flex: 1,
           display: "flex",
-          flexDirection: "column",
+          justifyContent: "center",
+          alignItems: "flex-start",
           overflow: "hidden",
-          padding: "22px 40px 24px",
-          gap: 18,
+          background: isOverlay ? "rgba(4, 7, 12, 0.56)" : "transparent",
+          backdropFilter: isOverlay ? "blur(18px) saturate(1.25)" : undefined,
+          WebkitBackdropFilter: isOverlay ? "blur(18px) saturate(1.25)" : undefined,
+          padding: "0 24px",
         }}
       >
-        {/* Top Search Bar */}
+        {/* Spotlight Glass Panel */}
         <div
+          className={closing ? "spotlight-panel-out" : "spotlight-panel-in"}
           style={{
+            width: "min(920px, calc(100vw - 48px))",
+            marginTop: hasQuery ? "4.5vh" : "12vh",
+            maxHeight: "calc(100vh - 104px)",
             display: "flex",
-            alignItems: "center",
-            gap: 14,
-            flexShrink: 0,
+            flexDirection: "column",
+            overflow: "hidden",
+            borderRadius: 22,
+            background: "rgba(10, 17, 28, 0.82)",
+            backdropFilter: "blur(32px) saturate(1.4)",
+            WebkitBackdropFilter: "blur(32px) saturate(1.4)",
+            border: "1px solid rgba(255, 255, 255, 0.16)",
+            boxShadow:
+              "0 32px 80px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(var(--accent-rgb), 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.14)",
+            transition: "margin-top 280ms cubic-bezier(0.16, 1, 0.3, 1)",
           }}
         >
-          <button
-            type="button"
-            onClick={goBack}
-            aria-label="Indietro"
-            className="glass-surface tv-focus-pill"
+          {/* Spotlight Input Header */}
+          <div
             style={{
-              width: 44,
-              height: 44,
-              borderRadius: "50%",
-              border: "none",
-              display: "inline-flex",
+              display: "flex",
               alignItems: "center",
-              justifyContent: "center",
-              color: "var(--text-primary)",
-              cursor: "pointer",
+              gap: 14,
+              padding: "16px 22px",
               flexShrink: 0,
             }}
           >
-            <ArrowLeft size={20} />
-          </button>
-
-          <GlassSurface
-            accentBorder={Boolean(query)}
-            style={{
-              flex: 1,
-              display: "flex",
-              alignItems: "center",
-              gap: 12,
-              padding: "12px 18px",
-              borderRadius: 14,
-              background: "var(--glass-fill-dark)",
-            }}
-          >
-            <Search size={20} color="var(--accent)" />
+            <Search size={22} color="var(--accent)" style={{ flexShrink: 0 }} />
             <input
               ref={inputRef}
               type="text"
+              className="spotlight-input"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -310,12 +327,14 @@ export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
               aria-label="Cerca nel catalogo"
               style={{
                 flex: 1,
+                minWidth: 0,
                 background: "transparent",
                 border: "none",
                 outline: "none",
                 color: "var(--text-primary)",
                 fontFamily: "var(--font-body)",
-                fontSize: 16,
+                fontSize: 18,
+                fontWeight: 500,
               }}
             />
             {query && (
@@ -327,69 +346,110 @@ export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
                 }}
                 aria-label="Cancella testo"
                 style={{
-                  background: "transparent",
+                  background: "rgba(255, 255, 255, 0.08)",
                   border: "none",
-                  color: "var(--text-tertiary)",
+                  borderRadius: "50%",
+                  width: 28,
+                  height: 28,
+                  color: "var(--text-secondary)",
                   cursor: "pointer",
                   display: "inline-flex",
-                  padding: 4,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
                 }}
               >
-                <X size={18} />
+                <X size={15} />
               </button>
             )}
-          </GlassSurface>
-        </div>
+            <button
+              type="button"
+              onClick={handleClose}
+              aria-label="Chiudi ricerca"
+              style={{
+                padding: "4px 9px",
+                borderRadius: 8,
+                border: "1px solid rgba(255, 255, 255, 0.16)",
+                background: "rgba(255, 255, 255, 0.06)",
+                color: "var(--text-tertiary)",
+                fontSize: 11,
+                fontWeight: 700,
+                letterSpacing: "0.05em",
+                cursor: "pointer",
+                flexShrink: 0,
+              }}
+            >
+              ESC
+            </button>
+          </div>
 
-        {/* Filter Tabs (when searching) */}
-        {query.trim() && (
           <div
             style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 10,
-              flexWrap: "wrap",
+              height: 1,
+              background: "rgba(255, 255, 255, 0.09)",
               flexShrink: 0,
             }}
-          >
-            {tabs.map((tab) => {
-              const selected = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`glass-surface tv-focus-pill ${
-                    selected ? "glass-accent-border" : ""
-                  }`}
-                  style={{
-                    padding: "8px 14px",
-                    borderRadius: 9999,
-                    border: "none",
-                    background: selected
-                      ? "rgba(var(--accent-rgb), 0.24)"
-                      : "var(--glass-fill)",
-                    color: selected ? "var(--text-primary)" : "var(--text-secondary)",
-                    fontSize: 13,
-                    fontWeight: selected ? 700 : 500,
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 6,
-                  }}
-                >
-                  <span>{tab.label}</span>
-                  <span style={{ fontSize: 11, color: "var(--text-tertiary)" }}>
-                    {tab.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
+          />
 
-        {/* Main Content */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "10px 12px 28px" }}>
+          {/* Filter Tabs (when searching) */}
+          {hasQuery && (
+            <div
+              className="spotlight-results-fade"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                flexWrap: "wrap",
+                flexShrink: 0,
+                padding: "12px 22px 4px",
+              }}
+            >
+              {tabs.map((tab) => {
+                const selected = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`glass-surface tv-focus-pill ${
+                      selected ? "glass-accent-border" : ""
+                    }`}
+                    style={{
+                      padding: "7px 13px",
+                      borderRadius: 9999,
+                      border: "none",
+                      background: selected
+                        ? "rgba(var(--accent-rgb), 0.24)"
+                        : "var(--glass-fill)",
+                      color: selected ? "var(--text-primary)" : "var(--text-secondary)",
+                      fontSize: 12.5,
+                      fontWeight: selected ? 700 : 500,
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <span>{tab.label}</span>
+                    <span style={{ fontSize: 11, color: "var(--text-tertiary)" }}>
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Main Content */}
+          <div
+            className="spotlight-results-fade"
+            style={{
+              flex: 1,
+              overflowY: "auto",
+              overflowX: "hidden",
+              padding: "14px 22px 22px",
+            }}
+          >
           {!query.trim() ? (
             /* Search History */
             <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -665,6 +725,7 @@ export const SearchScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
               )}
             </div>
           )}
+          </div>
         </div>
       </div>
     </div>

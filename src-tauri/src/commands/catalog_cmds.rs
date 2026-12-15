@@ -721,6 +721,69 @@ pub async fn get_movie_details(
 }
 
 #[tauri::command]
+pub async fn probe_stream_provider_quality(
+    state: State<'_, AppState>,
+    provider_id: i64,
+) -> Result<Option<i32>, String> {
+    let Some(provider) = state
+        .db
+        .get_stream_provider_by_id(provider_id)
+        .map_err(|e| e.to_string())?
+    else {
+        return Ok(None);
+    };
+
+    if let Some(h) = provider.detected_height.filter(|&h| h > 0) {
+        return Ok(Some(h));
+    }
+
+    // 1. Fast path: Xtream get_vod_info video metadata
+    if let Some(sid) = provider.xtream_stream_id {
+        if let Ok(Some(pl)) = state.db.get_playlist_by_id(provider.playlist_id) {
+            if pl.playlist_type.eq_ignore_ascii_case("xtream") {
+                if let (Some(u), Some(p)) = (pl.username.as_deref(), pl.password.as_deref()) {
+                    if let Ok(Ok(Some(info))) = tokio::time::timeout(
+                        std::time::Duration::from_secs(4),
+                        state.playlist_repo.xtream.get_vod_info(&pl.url, u, p, sid as i64),
+                    )
+                    .await
+                    {
+                        if let Some(h) = info.video_height.filter(|&h| h > 0) {
+                            let _ = state
+                                .db
+                                .update_stream_provider_detected_height(provider_id, h);
+                            return Ok(Some(h));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: headless libmpv probe on stream URL
+    let url = provider.stream_url.clone();
+    let probed = tokio::task::spawn_blocking(move || {
+        crate::player::mpv::MpvEngine::probe_video_height(
+            &url,
+            std::time::Duration::from_millis(4500),
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+    .filter(|&h| h > 0);
+
+    if let Some(h) = probed {
+        let _ = state
+            .db
+            .update_stream_provider_detected_height(provider_id, h);
+        return Ok(Some(h));
+    }
+
+    Ok(None)
+}
+
+#[tauri::command]
 pub async fn get_series_details(
     state: State<'_, AppState>,
     series_id: i64,

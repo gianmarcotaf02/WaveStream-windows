@@ -186,8 +186,8 @@ export default function App() {
 
   const nav: NavProps = { navigate, replace, clearAndNavigate, goBack };
 
-  const renderScreen = () => {
-    switch (current.name) {
+  const renderRoute = (route: Route, isOverlay = false) => {
+    switch (route.name) {
     case "splash":
       return <SplashScreen nav={nav} />;
     case "profileSelection":
@@ -203,62 +203,75 @@ export default function App() {
     case "loading":
       return <LoadingScreen nav={nav} />;
     case "main":
-      return <MainScreen nav={nav} initialTab={current.initialTab} />;
+      return <MainScreen nav={nav} initialTab={route.initialTab} />;
     case "film":
       return <FilmScreen {...nav} />;
     case "series":
       return <SeriesScreen {...nav} />;
     case "allCategories":
-      return <AllCategoriesScreen {...nav} contentType={current.contentType} />;
+      return <AllCategoriesScreen {...nav} contentType={route.contentType} />;
     case "category":
       return (
         <CategoryScreen
           {...nav}
-          categoryType={current.categoryType}
-          categoryName={current.categoryName}
-          title={current.title}
+          categoryType={route.categoryType}
+          categoryName={route.categoryName}
+          title={route.title}
         />
       );
     case "details":
       return (
         <DetailsScreen
-          key={`${current.contentType}-${current.contentId}`}
+          key={`${route.contentType}-${route.contentId}`}
           {...nav}
-          contentType={current.contentType}
-          contentId={current.contentId}
-          tmdbId={current.tmdbId}
+          contentType={route.contentType}
+          contentId={route.contentId}
+          tmdbId={route.tmdbId}
         />
       );
     case "person":
       return (
         <PersonScreen
           {...nav}
-          personId={current.personId}
-          personName={current.personName}
+          personId={route.personId}
+          personName={route.personName}
         />
       );
     case "live":
-      return <LiveScreen {...nav} initialCategory={current.initialCategory} />;
+      return <LiveScreen {...nav} initialCategory={route.initialCategory} />;
     case "epg":
       return <EPGScreen {...nav} />;
     case "multiscreen":
       return <MultiscreenScreen {...nav} />;
     case "search":
-      return <SearchScreen {...nav} />;
+      return <SearchScreen {...nav} isOverlay={isOverlay} />;
     case "history":
       return <HistoryScreen {...nav} />;
     case "downloads":
       return <DownloadsScreen {...nav} />;
     case "settings":
-      return <SettingsScreen {...nav} initialSection={current.initialSection} />;
+      return <SettingsScreen {...nav} initialSection={route.initialSection} />;
     case "player":
-      return <PlayerScreen {...nav} route={current} />;
+      return <PlayerScreen {...nav} route={route} />;
     }
   };
 
+  const isSearchOverlay = current.name === "search" && stack.length > 1;
+  const baseRoute = isSearchOverlay ? stack[stack.length - 2] : current;
+
   return (
     <AppErrorBoundary>
-      {renderScreen()}
+      <div
+        style={{
+          width: "100%",
+          height: "100%",
+          pointerEvents: isSearchOverlay ? "none" : "auto",
+        }}
+        aria-hidden={isSearchOverlay ? "true" : undefined}
+      >
+        {renderRoute(baseRoute, false)}
+      </div>
+      {isSearchOverlay && <SearchScreen {...nav} isOverlay />}
       <UpdateReminderToast
         visible={
           ![

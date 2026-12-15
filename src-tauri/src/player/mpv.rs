@@ -746,6 +746,36 @@ impl MpvEngine {
     pub fn poll_event(&self, timeout_sec: f64) -> Option<i32> {
         self.poll_event_detail(timeout_sec).map(|(id, _)| id)
     }
+
+    /// Headless probe of a media URL to detect its real video height in pixels.
+    pub fn probe_video_height(url: &str, timeout: std::time::Duration) -> Option<i32> {
+        let mut engine = Self::create(None, false).ok()?;
+        engine.set_property_best_effort("ao", "null");
+        engine.set_property_best_effort("pause", "yes");
+        engine.set_property_best_effort("demuxer-max-bytes", "4194304");
+        engine.set_property_best_effort("demuxer-readahead-secs", "1");
+        engine.set_property_best_effort("network-timeout", "4");
+        if engine.load_url(url).is_err() {
+            return None;
+        }
+        let start = std::time::Instant::now();
+        while start.elapsed() < timeout {
+            while let Some((ev, reason)) = engine.poll_event_detail(0.0) {
+                if ev == MPV_EVENT_END_FILE && reason == MPV_END_FILE_REASON_ERROR {
+                    return None;
+                }
+            }
+            if let Some(h) = engine
+                .get_property_i64("video-params/h")
+                .or_else(|| engine.get_property_i64("height"))
+                .filter(|&v| v > 0)
+            {
+                return Some(h as i32);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        }
+        None
+    }
 }
 
 impl Drop for MpvEngine {

@@ -93,6 +93,7 @@ pub fn run() {
             commands::catalog_cmds::get_series,
             commands::catalog_cmds::get_channels,
             commands::catalog_cmds::get_movie_details,
+            commands::catalog_cmds::probe_stream_provider_quality,
             commands::catalog_cmds::get_series_details,
             commands::catalog_cmds::get_series_episodes,
             commands::catalog_cmds::get_person_details,

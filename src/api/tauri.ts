@@ -862,6 +862,8 @@ export const tauriApi = {
   getChannels: (playlistId?: number, category?: string, limit?: number, offset?: number) =>
     invoke<Channel[]>("get_channels", { playlistId, category, limit, offset }),
   getMovieDetails: (movieId: number) => invoke<MovieDetailsResponse>("get_movie_details", { movieId }),
+  probeStreamProviderQuality: (providerId: number) =>
+    invoke<number | null>("probe_stream_provider_quality", { providerId }),
   getSeriesDetails: (seriesId: number) =>
     invoke<SeriesDetailsResponse>("get_series_details", { seriesId }),
   getSeriesEpisodes: (seriesId: number, forceRefresh?: boolean) =>
