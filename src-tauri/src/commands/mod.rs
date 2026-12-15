@@ -183,11 +183,26 @@ impl AppState {
         let tmdb = TmdbClient::new();
         let ratings = RatingsRepository::new();
         let opensubtitles = OpenSubtitlesClient::new(paths.subtitles_dir.clone());
+        let mut initial_os_status = OpenSubtitlesStatus::default();
+        if let Some(raw_os) = prefs.get_secret("opensubtitles_auth") {
+            if let Ok(auth) = serde_json::from_str::<crate::subtitles::AuthState>(&raw_os) {
+                if auth.token.is_some() || auth.username.is_some() {
+                    initial_os_status = OpenSubtitlesStatus {
+                        logged_in: auth.token.is_some(),
+                        username: auth.username.clone(),
+                        remaining_downloads: auth.remaining_downloads,
+                        vip: auth.vip,
+                    };
+                    opensubtitles.restore_auth_sync(auth);
+                }
+            }
+        }
         let movie_ending = MovieEndingRepository::new(paths.api_cache_dir.clone());
         let introdb = IntroDbClient::new();
         let serie_a = SerieAClient::new();
         let updater = WindowsUpdateManager::new(paths.updates_dir.clone());
-        let downloads = DownloadManager::new(paths.downloads_dir.clone());
+        let downloads = DownloadManager::new_with_db(paths.downloads_dir.clone(), Some(db.clone()));
+        downloads.hydrate_from_db();
         let sleep_timer = SleepTimer::new();
 
         Ok(Self {
@@ -201,7 +216,7 @@ impl AppState {
             tmdb,
             ratings,
             opensubtitles,
-            os_status: Arc::new(RwLock::new(OpenSubtitlesStatus::default())),
+            os_status: Arc::new(RwLock::new(initial_os_status)),
             movie_ending,
             introdb,
             serie_a,

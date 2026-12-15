@@ -398,6 +398,7 @@ impl PlaylistStore for Database {
             movies as i32,
             series as i32,
         )?;
+        self.refresh_category_item_counts(playlist_id)?;
         Ok(())
     }
 

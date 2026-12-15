@@ -1,5 +1,5 @@
-pub const VERSION_NAME: &str = "1.0.8";
-pub const VERSION_CODE: i64 = 9;
+pub const VERSION_NAME: &str = "1.0.9";
+pub const VERSION_CODE: i64 = 10;
 pub const GITHUB_REPO: &str = "gianmarcotaf02/WaveStream-windows";
 pub const RTDB_URL: &str = "https://wavestream-d3972-default-rtdb.europe-west1.firebasedatabase.app";
 pub const UPDATE_NODE: &str = "app_update_windows";

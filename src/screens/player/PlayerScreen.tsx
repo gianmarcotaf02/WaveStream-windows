@@ -210,6 +210,11 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
   const [hoverSeekSec, setHoverSeekSec] = useState<number | null>(null);
   const [hoverSeekPct, setHoverSeekPct] = useState<number>(0);
 
+  // User preferences
+  const [prefs, setPrefs] = useState<Awaited<ReturnType<typeof tauriApi.getPrefs>> | null>(
+    null
+  );
+
   // Toast feedback
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
@@ -218,6 +223,35 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
   const hideTimerRef = useRef<number | null>(null);
   const prevVolumeRef = useRef<number>(100);
   const lastSavedProgressRef = useRef<number>(0);
+  const latestSnapshotRef = useRef<PlayerSnapshot>(DEFAULT_SNAPSHOT);
+  const latestMediaRef = useRef(activeMedia);
+  const prevPausedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    latestSnapshotRef.current = snapshot;
+  }, [snapshot]);
+
+  useEffect(() => {
+    latestMediaRef.current = activeMedia;
+  }, [activeMedia]);
+
+  const flushWatchProgress = useCallback(() => {
+    const media = latestMediaRef.current;
+    const snap = latestSnapshotRef.current;
+    if (media.contentType === "CHANNEL" || media.contentId <= 0) return;
+    if (snap.duration_sec <= 0 || snap.position_sec <= 0) return;
+    tauriApi
+      .saveWatchProgress(
+        media.contentType,
+        media.contentId,
+        Math.floor(snap.position_sec * 1000),
+        Math.floor(snap.duration_sec * 1000),
+        media.seriesId,
+        media.season,
+        media.episode
+      )
+      .catch(() => {});
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -239,6 +273,20 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     return () => window.clearInterval(id);
   }, []);
 
+  // Load player & subtitle preferences on mount
+  useEffect(() => {
+    tauriApi
+      .getPrefs()
+      .then((p) => {
+        setPrefs(p);
+        if (p.defaultSubtitleLanguage) {
+          const lang = p.defaultSubtitleLanguage.toLowerCase();
+          setOsLangs(lang === "en" ? "en" : `${lang},en`);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   // Sync fullscreen state
   useEffect(() => {
     getCurrentWindow()
@@ -257,14 +305,18 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
 
     const openAsync = async () => {
       let startPos = 0;
-      if (!isLive && activeMedia.contentId > 0) {
+      if (isLive && activeMedia.contentId > 0) {
+        tauriApi
+          .saveWatchProgress("CHANNEL", activeMedia.contentId, 0, 0)
+          .catch(() => {});
+      } else if (!isLive && activeMedia.contentId > 0) {
         try {
           const wp = await tauriApi.getWatchProgress(
             activeMedia.contentType,
             activeMedia.contentId
           );
-          if (wp && !wp.isCompleted && wp.position > 5) {
-            startPos = wp.position;
+          if (wp && !wp.isCompleted && wp.position > 5000) {
+            startPos = wp.position / 1000;
           }
         } catch {
           // Ignore
@@ -331,12 +383,13 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     };
   }, [activeMedia.streamUrl, activeMedia.contentId, activeMedia.contentType]);
 
-  // Close player on unmount
+  // Save progress & close player on unmount
   useEffect(() => {
     return () => {
+      flushWatchProgress();
       tauriApi.playerClose().catch(() => {});
     };
-  }, []);
+  }, [flushWatchProgress]);
 
   // Load series episodes when playing an episode
   useEffect(() => {
@@ -431,7 +484,15 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     };
   }, [showToast]);
 
-  // Periodic watch progress save for VOD (every 10s)
+  // Save watch progress on pause transition
+  useEffect(() => {
+    if (snapshot.paused && !prevPausedRef.current) {
+      flushWatchProgress();
+    }
+    prevPausedRef.current = snapshot.paused;
+  }, [snapshot.paused, flushWatchProgress]);
+
+  // Periodic watch progress save for VOD (every 10s, stored in milliseconds)
   useEffect(() => {
     if (isLive || activeMedia.contentId <= 0) return;
     if (snapshot.duration_sec <= 0 || snapshot.position_sec <= 0) return;
@@ -443,8 +504,8 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
       .saveWatchProgress(
         activeMedia.contentType,
         activeMedia.contentId,
-        Math.floor(snapshot.position_sec),
-        Math.floor(snapshot.duration_sec),
+        Math.floor(snapshot.position_sec * 1000),
+        Math.floor(snapshot.duration_sec * 1000),
         activeMedia.seriesId,
         activeMedia.season,
         activeMedia.episode
@@ -545,9 +606,12 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     [autoplayChainCount, activeMedia, replace, sendCmd]
   );
 
+  const seekFwdSec = Math.max(5, prefs?.seekForwardSeconds || 10);
+  const seekBackSec = Math.max(5, prefs?.seekBackwardSeconds || 10);
+
   // Skip Intro segment detection & 5s countdown
   const activeIntroSegment = useMemo(() => {
-    if (isLive || introDismissed) return null;
+    if (isLive || introDismissed || prefs?.skipIntroEnabled === false) return null;
     const posMs = snapshot.position_sec * 1000;
     return (
       segments.find(
@@ -558,7 +622,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
           posMs < s.endMs - 1000
       ) ?? null
     );
-  }, [isLive, introDismissed, segments, snapshot.position_sec]);
+  }, [isLive, introDismissed, prefs?.skipIntroEnabled, segments, snapshot.position_sec]);
 
   useEffect(() => {
     if (!activeIntroSegment) {
@@ -585,11 +649,21 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
 
   // Next Episode overlay detection (credits segment or last 25s) & 15s countdown
   const shouldShowNextEp = useMemo(() => {
-    if (isLive || !nextEpisode || nextEpDismissed || stillWatchingOpen) return false;
+    if (
+      isLive ||
+      !nextEpisode ||
+      nextEpDismissed ||
+      stillWatchingOpen ||
+      prefs?.autoPlayNext === false
+    ) {
+      return false;
+    }
     if (snapshot.duration_sec <= 60) return false;
     const posMs = snapshot.position_sec * 1000;
-    const creditsSeg = segments.find((s) => s.type === "CREDITS" && posMs >= s.startMs);
-    if (creditsSeg) return true;
+    if (prefs?.creditsDetectionEnabled !== false) {
+      const creditsSeg = segments.find((s) => s.type === "CREDITS" && posMs >= s.startMs);
+      if (creditsSeg) return true;
+    }
     const remainingSec = snapshot.duration_sec - snapshot.position_sec;
     return remainingSec > 0 && remainingSec <= 25;
   }, [
@@ -597,6 +671,8 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     nextEpisode,
     nextEpDismissed,
     stillWatchingOpen,
+    prefs?.autoPlayNext,
+    prefs?.creditsDetectionEnabled,
     snapshot.duration_sec,
     snapshot.position_sec,
     segments,
@@ -656,14 +732,14 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
         case "J":
           e.preventDefault();
           if (isLive) sendCmd("timeshift_live", false);
-          else sendCmd("seek_relative", -10);
+          else sendCmd("seek_relative", -seekBackSec);
           break;
         case "ArrowRight":
         case "l":
         case "L":
           e.preventDefault();
           if (isLive) sendCmd("timeshift_live", true);
-          else sendCmd("seek_relative", 10);
+          else sendCmd("seek_relative", seekFwdSec);
           break;
         case "ArrowUp":
           e.preventDefault();
@@ -720,6 +796,8 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     scheduleAutoHide,
     sendCmd,
     isLive,
+    seekFwdSec,
+    seekBackSec,
     snapshot.volume,
     activeIntroSegment,
     toggleFullscreen,
@@ -1590,19 +1668,19 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
               <>
                 <button
                   type="button"
-                  onClick={() => sendCmd("seek_relative", -10)}
+                  onClick={() => sendCmd("seek_relative", -seekBackSec)}
                   className="tv-focus-pill"
                   style={transportBtnStyle()}
                 >
-                  -10s
+                  -{seekBackSec}s
                 </button>
                 <button
                   type="button"
-                  onClick={() => sendCmd("seek_relative", 10)}
+                  onClick={() => sendCmd("seek_relative", seekFwdSec)}
                   className="tv-focus-pill"
                   style={transportBtnStyle()}
                 >
-                  +10s
+                  +{seekFwdSec}s
                 </button>
               </>
             )}

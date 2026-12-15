@@ -52,6 +52,9 @@ pub fn run() {
                         if let Ok(hwnd) = window.hwnd() {
                             player::hwnd::hide_all_for_parent(hwnd.0 as isize);
                         }
+                        if let Some(st) = window.try_state::<commands::AppState>() {
+                            let _ = st.db.checkpoint();
+                        }
                     }
                     _ => {}
                 }
@@ -100,6 +103,7 @@ pub fn run() {
             // User Actions
             commands::catalog_cmds::toggle_favorite,
             commands::catalog_cmds::toggle_category_favorite,
+            commands::catalog_cmds::get_favorite_categories,
             commands::catalog_cmds::get_favorites,
             commands::catalog_cmds::get_custom_groups,
             commands::catalog_cmds::create_custom_group,

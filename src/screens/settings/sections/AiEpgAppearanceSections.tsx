@@ -109,15 +109,49 @@ export const MovieEndingSection: React.FC<{
           />
         </div>
 
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
           <GlassButton onClick={() => setShowKeys((v) => !v)}>
             {showKeys ? <EyeOff size={14} /> : <Eye size={14} />}
             {showKeys ? "Nascondi caratteri" : "Mostra caratteri"}
           </GlassButton>
-          <GlassButton variant="primary" onClick={handleSave} disabled={saving}>
-            <KeyRound size={14} />
-            {saving ? "Salvataggio..." : "Salva chiavi API"}
-          </GlassButton>
+          <div style={{ display: "flex", gap: 8 }}>
+            {(apiKeysStatus.openrouterConfigured ||
+              apiKeysStatus.tmdbConfigured ||
+              apiKeysStatus.omdbConfigured) && (
+              <GlassButton
+                disabled={saving}
+                onClick={async () => {
+                  setSaving(true);
+                  setStatus(null);
+                  try {
+                    const next = await tauriApi.setApiKeys({
+                      openrouterApiKey: "",
+                      tmdbApiKey: "",
+                      omdbApiKey: "",
+                    });
+                    onApiKeysUpdated(next);
+                    setStatus({
+                      type: "success",
+                      message: "Chiavi API personalizzate rimosse.",
+                    });
+                  } catch (err) {
+                    setStatus({
+                      type: "error",
+                      message: `Errore rimozione chiavi: ${String(err)}`,
+                    });
+                  } finally {
+                    setSaving(false);
+                  }
+                }}
+              >
+                Rimuovi chiavi
+              </GlassButton>
+            )}
+            <GlassButton variant="primary" onClick={handleSave} disabled={saving}>
+              <KeyRound size={14} />
+              {saving ? "Salvataggio..." : "Salva chiavi API"}
+            </GlassButton>
+          </div>
         </div>
       </SectionCard>
 
@@ -213,7 +247,13 @@ export const EpgSection: React.FC<{
             <GlassToggle
               checked={prefs.epgAutoUpdate}
               disabled={busy}
-              onChange={(v) => patchPrefs({ epgAutoUpdate: v })}
+              onChange={(v) =>
+                patchPrefs({
+                  epgAutoUpdate: v,
+                  epgUpdateMode: v ? "auto" : "manual",
+                  epgUpdateInterval: `${prefs.epgUpdateIntervalHours || 12}h`,
+                })
+              }
             />
           }
         />
@@ -223,7 +263,13 @@ export const EpgSection: React.FC<{
           control={
             <OptionChipGroup
               value={prefs.epgUpdateIntervalHours}
-              onChange={(v) => patchPrefs({ epgUpdateIntervalHours: Number(v) })}
+              onChange={(v) => {
+                const hours = Number(v);
+                patchPrefs({
+                  epgUpdateIntervalHours: hours,
+                  epgUpdateInterval: `${hours}h`,
+                });
+              }}
               options={[
                 { value: 6, label: "6 ore" },
                 { value: 12, label: "12 ore" },

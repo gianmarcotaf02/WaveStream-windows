@@ -63,7 +63,6 @@ export const PersonScreen: React.FC<PersonScreenProps> = ({
       for (const c of personRes.credits || []) {
         if (c.media_type === "tv") {
           tvCreditIds.add(c.id);
-          movieCreditTitles.add(normalizeTitle(c.title));
           tvCreditTitles.add(normalizeTitle(c.title));
         } else {
           movieCreditIds.add(c.id);

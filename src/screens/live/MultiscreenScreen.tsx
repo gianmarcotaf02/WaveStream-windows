@@ -15,6 +15,7 @@ import { Channel, tauriApi } from "../../api/tauri";
 import { NavProps } from "../../navigation/routes";
 
 const MAX_SLOTS = 3;
+const DEFAULT_PICKER_LIMIT = 300;
 
 interface SlotRect {
   left: string;
@@ -29,24 +30,26 @@ function getSlotLayoutRects(total: number): SlotRect[] {
   }
   if (total === 2) {
     return [
-      { left: "0%", top: "0%", width: "100%", height: "50%" },
-      { left: "0%", top: "50%", width: "100%", height: "50%" },
+      { left: "0%", top: "0%", width: "50%", height: "100%" },
+      { left: "50%", top: "0%", width: "50%", height: "100%" },
     ];
   }
   return [
-    { left: "0%", top: "0%", width: "50%", height: "50%" },
-    { left: "50%", top: "0%", width: "50%", height: "50%" },
-    { left: "25%", top: "50%", width: "50%", height: "50%" },
+    { left: "0%", top: "0%", width: "60%", height: "100%" },
+    { left: "60%", top: "0%", width: "40%", height: "50%" },
+    { left: "60%", top: "50%", width: "40%", height: "50%" },
   ];
 }
 
 export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
   const [slots, setSlots] = useState<Channel[]>([]);
   const [audioSlot, setAudioSlot] = useState<number>(0);
-  const [allChannels, setAllChannels] = useState<Channel[]>([]);
+  const [pickerChannels, setPickerChannels] = useState<Channel[]>([]);
+  const [pickerLoading, setPickerLoading] = useState<boolean>(false);
   const [categories, setCategories] = useState<string[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>("Tutti");
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [debouncedSearch, setDebouncedSearch] = useState<string>("");
   const [pickerOpen, setPickerOpen] = useState<boolean>(false);
   const [pickerTargetIndex, setPickerTargetIndex] = useState<number | null>(null);
   const [showControls, setShowControls] = useState<boolean>(true);
@@ -54,26 +57,84 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hideTimerRef = useRef<number | null>(null);
 
-  // Load channels for picker
+  // Debounce picker search (250ms)
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [searchQuery]);
+
+  // Load live categories for picker
   useEffect(() => {
     let cancelled = false;
     tauriApi
-      .getChannels(undefined, undefined, 2000, 0)
-      .then((list) => {
+      .getCategories("LIVE_TV")
+      .then((cats) => {
         if (cancelled) return;
-        const visible = list.filter((c) => !c.isHidden);
-        setAllChannels(visible);
-        const cats = Array.from(
-          new Set(visible.map((c) => c.category).filter((c): c is string => Boolean(c)))
-        ).sort();
-        setCategories(cats);
+        const names = cats
+          .filter((c) => !c.isHidden)
+          .sort((a, b) => a.displayOrder - b.displayOrder)
+          .map((c) => c.name);
+        setCategories(names);
       })
-      .catch((err) => console.error("Multiscreen getChannels error:", err));
+      .catch((err) => console.error("Multiscreen getCategories error:", err));
 
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Load picker channels on-demand
+  useEffect(() => {
+    let cancelled = false;
+    const q = debouncedSearch.trim();
+    setPickerLoading(true);
+
+    const load = async () => {
+      try {
+        if (selectedCategory !== "Tutti") {
+          const list = await tauriApi.getChannels(
+            undefined,
+            selectedCategory,
+            undefined,
+            0
+          );
+          if (!cancelled) {
+            setPickerChannels(list.filter((c) => !c.isHidden));
+          }
+          return;
+        }
+
+        if (q.length >= 2) {
+          const res = await tauriApi.searchGlobal(q);
+          if (!cancelled) {
+            setPickerChannels(res.channels.filter((c) => !c.isHidden));
+          }
+          return;
+        }
+
+        const list = await tauriApi.getChannels(
+          undefined,
+          undefined,
+          DEFAULT_PICKER_LIMIT,
+          0
+        );
+        if (!cancelled) {
+          setPickerChannels(list.filter((c) => !c.isHidden));
+        }
+      } catch (err) {
+        console.error("Multiscreen loadPickerChannels error:", err);
+      } finally {
+        if (!cancelled) setPickerLoading(false);
+      }
+    };
+
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCategory, debouncedSearch]);
 
   // Cleanup multiscreen HWNDs on unmount
   useEffect(() => {
@@ -89,10 +150,7 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
 
     const syncBounds = () => {
       if (slots.length === 0) return;
-      const rect = el.getBoundingClientRect();
-      const w = Math.max(1, Math.round(rect.width));
-      const h = Math.max(1, Math.round(rect.height));
-      tauriApi.multiscreenSetBounds(w, h).catch(() => {});
+      tauriApi.multiscreenSetBounds().catch(() => {});
     };
 
     syncBounds();
@@ -123,15 +181,7 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
         setAudioSlot(clampedAudio);
         return tauriApi.multiscreenSetAudioSlot(clampedAudio);
       })
-      .then(() => {
-        if (containerRef.current) {
-          const rect = containerRef.current.getBoundingClientRect();
-          return tauriApi.multiscreenSetBounds(
-            Math.max(1, Math.round(rect.width)),
-            Math.max(1, Math.round(rect.height))
-          );
-        }
-      })
+      .then(() => tauriApi.multiscreenSetBounds())
       .catch((err) => console.error("multiscreenOpen error:", err));
   }, [slots]);
 
@@ -192,14 +242,11 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
 
   const filteredPickerChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return allChannels
-      .filter((c) => {
-        if (selectedCategory !== "Tutti" && c.category !== selectedCategory) return false;
-        if (!q) return true;
-        return c.name.toLowerCase().includes(q);
-      })
-      .slice(0, 120);
-  }, [allChannels, selectedCategory, searchQuery]);
+    if (!q || (selectedCategory === "Tutti" && debouncedSearch.trim().length >= 2)) {
+      return pickerChannels;
+    }
+    return pickerChannels.filter((c) => c.name.toLowerCase().includes(q));
+  }, [pickerChannels, selectedCategory, searchQuery, debouncedSearch]);
 
   const layoutRects = useMemo(() => getSlotLayoutRects(slots.length), [slots.length]);
 
@@ -610,6 +657,13 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
             </select>
           </div>
 
+          {/* Hint when showing default 300 channels */}
+          {selectedCategory === "Tutti" && debouncedSearch.trim().length < 2 && (
+            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+              Mostrati i primi {DEFAULT_PICKER_LIMIT} canali. Cerca per nome o seleziona una categoria per vedere tutti i canali.
+            </div>
+          )}
+
           {/* Channel list */}
           <div
             style={{
@@ -621,7 +675,32 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
               paddingRight: 4,
             }}
           >
-            {filteredPickerChannels.map((ch) => (
+            {pickerLoading ? (
+              <div
+                style={{
+                  gridColumn: "1 / -1",
+                  padding: "24px 0",
+                  textAlign: "center",
+                  fontSize: 13,
+                  color: "var(--text-secondary)",
+                }}
+              >
+                Caricamento canali...
+              </div>
+            ) : filteredPickerChannels.length === 0 ? (
+              <div
+                style={{
+                  gridColumn: "1 / -1",
+                  padding: "24px 0",
+                  textAlign: "center",
+                  fontSize: 13,
+                  color: "var(--text-secondary)",
+                }}
+              >
+                Nessun canale trovato
+              </div>
+            ) : (
+              filteredPickerChannels.map((ch) => (
               <button
                 key={ch.id}
                 type="button"
@@ -686,7 +765,8 @@ export const MultiscreenScreen: React.FC<NavProps> = ({ goBack }) => {
                   )}
                 </div>
               </button>
-            ))}
+              ))
+            )}
           </div>
         </div>
       </GlassDialog>

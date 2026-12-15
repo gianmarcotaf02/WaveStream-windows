@@ -274,10 +274,25 @@ pub fn get_categories(
             None => return Ok(Vec::new()),
         },
     };
-    state
+    let mut cats = state
         .db
         .get_categories_by_type(pl_id, category_type, include_hidden.unwrap_or(false))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    cats.retain(|c| {
+        if crate::iptv::content_filters::is_adult_content(None, Some(&c.name)) {
+            return false;
+        }
+        match category_type {
+            CategoryType::Movie => {
+                !crate::iptv::content_filters::should_exclude_movie_category(Some(&c.name))
+            }
+            CategoryType::Series => {
+                !crate::iptv::content_filters::should_exclude_series_category(Some(&c.name))
+            }
+            CategoryType::LiveTv => true,
+        }
+    });
+    Ok(cats)
 }
 
 #[tauri::command]
@@ -295,7 +310,7 @@ pub fn get_movies(
             None => return Ok(Vec::new()),
         },
     };
-    let all = match category.as_deref().filter(|s| !s.trim().is_empty()) {
+    let mut all = match category.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(cat) => state
             .db
             .get_movies_by_category(pl_id, cat)
@@ -305,6 +320,10 @@ pub fn get_movies(
             .get_movies_by_playlist(pl_id, false)
             .map_err(|e| e.to_string())?,
     };
+    all.retain(|m| {
+        !crate::iptv::content_filters::is_adult_content(Some(&m.name), m.category.as_deref())
+            && !crate::iptv::content_filters::should_exclude_movie_category(m.category.as_deref())
+    });
     let start = offset.unwrap_or(0);
     let len = limit.unwrap_or(usize::MAX);
     Ok(all.into_iter().skip(start).take(len).collect())
@@ -325,7 +344,7 @@ pub fn get_series(
             None => return Ok(Vec::new()),
         },
     };
-    let all = match category.as_deref().filter(|s| !s.trim().is_empty()) {
+    let mut all = match category.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(cat) => state
             .db
             .get_series_by_category(pl_id, cat)
@@ -335,6 +354,13 @@ pub fn get_series(
             .get_series_by_playlist(pl_id, false)
             .map_err(|e| e.to_string())?,
     };
+    all.retain(|s| {
+        !crate::iptv::content_filters::is_adult_content(Some(&s.name), s.category.as_deref())
+            && !crate::iptv::content_filters::should_exclude_series_category(
+                s.category.as_deref(),
+            )
+            && !crate::iptv::content_filters::is_hidden_series_name(&s.name)
+    });
     let start = offset.unwrap_or(0);
     let len = limit.unwrap_or(usize::MAX);
     Ok(all.into_iter().skip(start).take(len).collect())
@@ -884,16 +910,153 @@ pub async fn get_person_details(
         .map_err(|e| e.to_string())
 }
 
+fn damerau_levenshtein(a: &str, b: &str) -> usize {
+    let sa: Vec<char> = a.chars().collect();
+    let sb: Vec<char> = b.chars().collect();
+    let la = sa.len();
+    let lb = sb.len();
+    if la == 0 {
+        return lb;
+    }
+    if lb == 0 {
+        return la;
+    }
+    let mut d = vec![vec![0usize; lb + 1]; la + 1];
+    for (i, row) in d.iter_mut().enumerate().take(la + 1) {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate().take(lb + 1) {
+        *cell = j;
+    }
+    for i in 1..=la {
+        for j in 1..=lb {
+            let cost = usize::from(sa[i - 1] != sb[j - 1]);
+            let mut best = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && sa[i - 1] == sb[j - 2] && sa[i - 2] == sb[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[la][lb]
+}
+
+fn fuzzy_title_score(query_norm: &str, candidate: &str) -> Option<usize> {
+    let cand_norm = candidate.to_ascii_lowercase();
+    if cand_norm.contains(query_norm) {
+        return Some(0);
+    }
+    let max_dist = if query_norm.chars().count() >= 6 { 2 } else { 1 };
+    let full_dist = damerau_levenshtein(query_norm, &cand_norm);
+    if full_dist <= max_dist {
+        return Some(full_dist);
+    }
+    let mut best: Option<usize> = None;
+    for word in cand_norm.split(|c: char| !c.is_alphanumeric()) {
+        if word.len() < 3 {
+            continue;
+        }
+        let d = damerau_levenshtein(query_norm, word);
+        if d <= max_dist {
+            best = Some(best.map_or(d, |b| b.min(d)));
+        }
+    }
+    best
+}
+
 #[tauri::command]
 pub fn search_global(
     state: State<'_, AppState>,
     query: String,
     limit_per_type: Option<usize>,
 ) -> Result<SearchResults, String> {
-    let res = state
+    let limit = limit_per_type.unwrap_or(20);
+    let mut res = state
         .db
-        .search_fts(&query, limit_per_type.unwrap_or(20))
+        .search_fts(&query, limit)
         .map_err(|e| e.to_string())?;
+    res.channels.retain(|c| {
+        !crate::iptv::content_filters::is_adult_content(Some(&c.name), c.category.as_deref())
+    });
+    res.movies.retain(|m| {
+        !crate::iptv::content_filters::is_adult_content(Some(&m.name), m.category.as_deref())
+            && !crate::iptv::content_filters::should_exclude_movie_category(m.category.as_deref())
+    });
+    res.series.retain(|s| {
+        !crate::iptv::content_filters::is_adult_content(Some(&s.name), s.category.as_deref())
+            && !crate::iptv::content_filters::should_exclude_series_category(
+                s.category.as_deref(),
+            )
+            && !crate::iptv::content_filters::is_hidden_series_name(&s.name)
+    });
+
+    let query_norm = query.trim().to_ascii_lowercase();
+    let total_hits = res.channels.len() + res.movies.len() + res.series.len();
+    if query_norm.chars().count() >= 4 && total_hits < 3 {
+        if let Ok(Some(pl_id)) = active_playlist_id(&state) {
+            if res.movies.is_empty() {
+                if let Ok(all_movies) = state.db.get_movies_by_playlist(pl_id, false) {
+                    let mut scored: Vec<(usize, Movie)> = all_movies
+                        .into_iter()
+                        .filter(|m| {
+                            !crate::iptv::content_filters::is_adult_content(
+                                Some(&m.name),
+                                m.category.as_deref(),
+                            ) && !crate::iptv::content_filters::should_exclude_movie_category(
+                                m.category.as_deref(),
+                            )
+                        })
+                        .filter_map(|m| {
+                            let title = m.tmdb_title.as_deref().unwrap_or(&m.name);
+                            fuzzy_title_score(&query_norm, title).map(|s| (s, m))
+                        })
+                        .collect();
+                    scored.sort_by_key(|(s, _)| *s);
+                    res.movies = scored.into_iter().take(limit).map(|(_, m)| m).collect();
+                }
+            }
+            if res.series.is_empty() {
+                if let Ok(all_series) = state.db.get_series_by_playlist(pl_id, false) {
+                    let mut scored: Vec<(usize, Series)> = all_series
+                        .into_iter()
+                        .filter(|s| {
+                            !crate::iptv::content_filters::is_adult_content(
+                                Some(&s.name),
+                                s.category.as_deref(),
+                            ) && !crate::iptv::content_filters::should_exclude_series_category(
+                                s.category.as_deref(),
+                            ) && !crate::iptv::content_filters::is_hidden_series_name(&s.name)
+                        })
+                        .filter_map(|s| {
+                            let title = s.tmdb_name.as_deref().unwrap_or(&s.name);
+                            fuzzy_title_score(&query_norm, title).map(|sc| (sc, s))
+                        })
+                        .collect();
+                    scored.sort_by_key(|(sc, _)| *sc);
+                    res.series = scored.into_iter().take(limit).map(|(_, s)| s).collect();
+                }
+            }
+            if res.channels.is_empty() {
+                if let Ok(all_ch) = state.db.get_channels_by_playlist(pl_id, false) {
+                    let mut scored: Vec<(usize, Channel)> = all_ch
+                        .into_iter()
+                        .filter(|c| {
+                            !crate::iptv::content_filters::is_adult_content(
+                                Some(&c.name),
+                                c.category.as_deref(),
+                            )
+                        })
+                        .filter_map(|c| fuzzy_title_score(&query_norm, &c.name).map(|sc| (sc, c)))
+                        .collect();
+                    scored.sort_by_key(|(sc, _)| *sc);
+                    res.channels = scored.into_iter().take(limit).map(|(_, c)| c).collect();
+                }
+            }
+        }
+    }
+
     Ok(SearchResults {
         channels: res.channels,
         movies: res.movies,
@@ -1044,6 +1207,18 @@ pub fn toggle_category_favorite(
             .map_err(|e| e.to_string())?;
         Ok(true)
     }
+}
+
+#[tauri::command]
+pub fn get_favorite_categories(
+    state: State<'_, AppState>,
+    category_type: Option<String>,
+) -> Result<Vec<FavoriteCategory>, String> {
+    let profile_id = active_profile_id(&state)?;
+    state
+        .db
+        .get_favorite_categories(profile_id, category_type.as_deref())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1406,6 +1581,10 @@ pub async fn os_login(
         remaining_downloads: auth.remaining_downloads,
         vip: auth.vip,
     };
+    let auth_snap = state.opensubtitles.auth_snapshot().await;
+    if let Ok(json) = serde_json::to_string(&auth_snap) {
+        let _ = state.prefs.set_secret("opensubtitles_auth", Some(&json));
+    }
     *state.os_status.write().await = status.clone();
     Ok(status)
 }
@@ -1413,6 +1592,7 @@ pub async fn os_login(
 #[tauri::command]
 pub async fn os_logout(state: State<'_, AppState>) -> Result<(), String> {
     state.opensubtitles.logout().await;
+    let _ = state.prefs.set_secret("opensubtitles_auth", None);
     *state.os_status.write().await = OpenSubtitlesStatus::default();
     Ok(())
 }
@@ -1753,7 +1933,7 @@ pub async fn get_serie_a_tabellino(
 
 #[cfg(test)]
 mod serie_a_tests {
-    use super::is_allowed_serie_a_category;
+    use super::{damerau_levenshtein, fuzzy_title_score, is_allowed_serie_a_category};
 
     #[test]
     fn filters_dazn_italy_categories_correctly() {
@@ -1763,5 +1943,13 @@ mod serie_a_tests {
         assert!(!is_allowed_serie_a_category("Sky Sport Calcio"));
         assert!(!is_allowed_serie_a_category("DAZN Champions"));
         assert!(!is_allowed_serie_a_category(""));
+    }
+
+    #[test]
+    fn fuzzy_search_handles_typos() {
+        assert_eq!(damerau_levenshtein("matrix", "matirx"), 1);
+        assert_eq!(fuzzy_title_score("matirx", "The Matrix Reloaded"), Some(1));
+        assert_eq!(fuzzy_title_score("matrix", "The Matrix"), Some(0));
+        assert_eq!(fuzzy_title_score("zzzzzz", "The Matrix"), None);
     }
 }

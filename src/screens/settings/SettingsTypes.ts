@@ -1,3 +1,5 @@
+import pkg from "../../../package.json";
+
 export type SettingsSectionId =
   | "profile"
   | "account"
@@ -102,7 +104,7 @@ export const AVATAR_LABELS: string[] = [
   "Prisma",
 ];
 
-export const APP_VERSION = "1.0.5";
+export const APP_VERSION = pkg.version;
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";

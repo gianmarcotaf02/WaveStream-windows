@@ -181,7 +181,21 @@ pub async fn player_open(
     let (parent_hwnd, w, h, _) = main_window_hwnd(&app)?;
     let effective_layout = layout.unwrap_or(VideoLayoutMode::Fullscreen);
     let rect = effective_layout.compute_rect(w, h);
-    let vol = state.prefs.snapshot().player_volume_level as i64;
+    let prefs_snap = state.prefs.snapshot();
+    let vol = prefs_snap.player_volume_level as i64;
+    let alang = prefs_snap.default_audio_language;
+    let slang = prefs_snap.default_subtitle_language;
+    let subs_enabled = prefs_snap.subtitles_enabled;
+    let effective_url = if !is_live {
+        state
+            .downloads
+            .find_completed_path_for_url(&url)
+            .await
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| url.clone())
+    } else {
+        url.clone()
+    };
 
     // Reuse warm engine & HWND when already active for instant zapping
     let existing_slot = {
@@ -198,9 +212,12 @@ pub async fn player_open(
             Some(effective_layout),
             Some(true),
         );
-        let url_for_load = url.clone();
+        let url_for_load = effective_url.clone();
+        let alang_reuse = alang.clone();
+        let slang_reuse = slang.clone();
         let reuse_res = tokio::task::spawn_blocking(move || -> Result<(PlayerSlot, PlayerSnapshot), (PlayerSlot, String)> {
             slot.engine.reconfigure_mode(is_live);
+            slot.engine.apply_user_prefs(&alang_reuse, &slang_reuse, subs_enabled);
             let _ = slot.engine.set_volume(vol);
             if let Err(err) = slot.engine.load_url_with_start(&url_for_load, start_position_sec) {
                 return Err((slot, err.to_string()));
@@ -238,10 +255,11 @@ pub async fn player_open(
 
     let hwnd = create_hwnd_on_main(&app, parent_hwnd, rect, Some(effective_layout)).await?;
     let wid = hwnd.as_isize();
-    let url_for_init = url.clone();
+    let url_for_init = effective_url;
 
     let init_res = tokio::task::spawn_blocking(move || -> Result<(MpvEngine, PlayerSnapshot), String> {
         let mut engine = MpvEngine::create(Some(wid), is_live).map_err(|e| e.to_string())?;
+        engine.apply_user_prefs(&alang, &slang, subs_enabled);
         let _ = engine.set_volume(vol);
         engine
             .load_url_with_start(&url_for_init, start_position_sec)
@@ -501,9 +519,13 @@ pub async fn multiscreen_set_bounds(
     width: Option<i32>,
     height: Option<i32>,
 ) -> Result<(), String> {
-    let (parent_hwnd, win_w, win_h, _) = main_window_hwnd(&app).unwrap_or((0, 1280, 720, 1.0));
-    let w = width.unwrap_or(win_w);
-    let h = height.unwrap_or(win_h);
+    let (parent_hwnd, win_w, win_h, scale) = main_window_hwnd(&app).unwrap_or((0, 1280, 720, 1.0));
+    let w = width
+        .map(|v| ((v as f64) * scale).round().max(1.0) as i32)
+        .unwrap_or(win_w);
+    let h = height
+        .map(|v| ((v as f64) * scale).round().max(1.0) as i32)
+        .unwrap_or(win_h);
 
     let targets: Vec<(usize, isize)> = {
         let guard = state.multiscreen_slots.lock().await;

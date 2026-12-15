@@ -1920,7 +1920,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
         >
           Segna episodi visti
         </h2>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
           {seasons.map((s) => (
             <button
               key={s}
@@ -1944,6 +1944,74 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
               {s === 0 ? "Speciali" : `Stagione ${s}`}
             </button>
           ))}
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 14 }}>
+          <button
+            type="button"
+            onClick={async () => {
+              await Promise.all(
+                watchedDialogEpisodes.map((ep) =>
+                  tauriApi.markWatched(
+                    "EPISODE",
+                    ep.id,
+                    true,
+                    contentId,
+                    ep.seasonNumber,
+                    ep.episodeNumber
+                  )
+                )
+              );
+              const hist = await tauriApi.getHistory().catch(() => []);
+              setHistory(hist);
+            }}
+            className="glass-surface tv-focus-pill"
+            style={{
+              padding: "7px 12px",
+              borderRadius: 10,
+              border: "1px solid var(--surface-border-strong)",
+              background: "rgba(var(--accent-rgb), 0.16)",
+              color: "var(--text-primary)",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Segna stagione vista
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const allEps = seriesData?.episodes ?? [];
+              await Promise.all(
+                allEps.map((ep) =>
+                  tauriApi.markWatched(
+                    "EPISODE",
+                    ep.id,
+                    true,
+                    contentId,
+                    ep.seasonNumber,
+                    ep.episodeNumber
+                  )
+                )
+              );
+              const hist = await tauriApi.getHistory().catch(() => []);
+              setHistory(hist);
+            }}
+            className="glass-surface tv-focus-pill"
+            style={{
+              padding: "7px 12px",
+              borderRadius: 10,
+              border: "1px solid var(--surface-border-strong)",
+              background: "rgba(255, 255, 255, 0.08)",
+              color: "var(--text-primary)",
+              fontSize: 12,
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Segna tutta la serie vista
+          </button>
         </div>
 
         <div

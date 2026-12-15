@@ -16,6 +16,7 @@ import {
   SerieAMatch,
   Series,
   WatchProgress,
+  tauriApi,
 } from "../../api/tauri";
 import { AgeRatingBadge, RatingsBadges } from "../../components";
 import { NavProps } from "../../navigation/routes";
@@ -433,7 +434,7 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
     const trailerKey =
       item.tmdbTrailerKey || (movie ? movie.xtreamYoutubeTrailer : null);
 
-    const handlePlay = () => {
+    const handlePlay = async () => {
       if (isExiting) return;
       if (movie) {
         nav.navigate({
@@ -453,6 +454,45 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
           tmdbId: movie.tmdbId,
         });
       } else {
+        try {
+          const eps = await tauriApi.getSeriesEpisodes(item.id);
+          const sorted = [...eps].sort(
+            (a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber
+          );
+          const targetEp =
+            (progress?.season != null && progress?.episode != null
+              ? sorted.find(
+                  (e) =>
+                    e.seasonNumber === progress.season &&
+                    e.episodeNumber === progress.episode
+                )
+              : undefined) ?? sorted[0];
+          if (targetEp) {
+            nav.navigate({
+              name: "player",
+              contentType: "EPISODE",
+              contentId: targetEp.id,
+              streamUrl: targetEp.streamUrl,
+              title,
+              subtitle: targetEp.tmdbName || targetEp.name,
+              seriesId: item.id,
+              season: targetEp.seasonNumber,
+              episode: targetEp.episodeNumber,
+              posterUrl: tmdbImage(series!.tmdbPosterPath, "w500") || series!.logoUrl,
+              backdropUrl,
+              logoUrl,
+              year: year ? Number(year) : null,
+              durationMinutes: targetEp.tmdbRuntime || null,
+              genres: genresRaw || null,
+              plot: targetEp.tmdbOverview || targetEp.plot || overview || null,
+              imdbId: series!.tmdbImdbId,
+              tmdbId: item.tmdbId,
+            });
+            return;
+          }
+        } catch {
+          // Fall back to details screen
+        }
         nav.navigate({
           name: "details",
           contentType: "SERIES",

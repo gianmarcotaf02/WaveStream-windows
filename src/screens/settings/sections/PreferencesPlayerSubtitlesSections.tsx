@@ -70,7 +70,7 @@ export const PreferencesSection: React.FC<{
               disabled={saving}
               onChange={(v) =>
                 patchPrefs(
-                  { autoStartMode: v ? "LAST_USED" : "none" },
+                  { autoStartMode: v ? "last" : "ask" },
                   v ? "Accesso automatico attivato." : "Accesso automatico disattivato."
                 )
               }
@@ -86,6 +86,21 @@ export const PreferencesSection: React.FC<{
               checked={prefs.playlistAutoUpdate}
               disabled={saving}
               onChange={(v) => patchPrefs({ playlistAutoUpdate: v })}
+            />
+          }
+        />
+
+        <SettingRow
+          label="Visualizzazione Canali Live"
+          description="Modalita predefinita di apertura della sezione Live TV."
+          control={
+            <OptionChipGroup
+              value={prefs.liveLayoutMode || "grid"}
+              onChange={(v) => patchPrefs({ liveLayoutMode: String(v) })}
+              options={[
+                { value: "grid", label: "Griglia" },
+                { value: "epg", label: "Guida TV (EPG)" },
+              ]}
             />
           }
         />

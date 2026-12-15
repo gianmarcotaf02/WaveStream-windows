@@ -19,6 +19,7 @@ import { EPGScreen } from "./EPGScreen";
 const RECENT_CATEGORY = "Visti di recente";
 const ALL_CATEGORY = "Tutti i canali";
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const ALL_CHANNELS_PAGE_SIZE = 400;
 const FAV_CAT_STORAGE_KEY = "wavestream_fav_live_categories";
 
 function loadStoredFavoriteCategories(): Set<string> {
@@ -50,15 +51,19 @@ function formatHm(ms: number): string {
 export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
   const [categories, setCategories] = useState<Category[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>(ALL_CATEGORY);
-  const [allChannels, setAllChannels] = useState<Channel[]>([]);
+  const [channels, setChannels] = useState<Channel[]>([]);
   const [recentChannelIds, setRecentChannelIds] = useState<number[]>([]);
   const [favoriteCategories, setFavoriteCategories] = useState<Set<string>>(() =>
     loadStoredFavoriteCategories()
   );
   const [currentPrograms, setCurrentPrograms] = useState<Record<number, EpgProgram | null>>({});
   const [searchQuery, setSearchQuery] = useState<string>("");
+  const [debouncedSearch, setDebouncedSearch] = useState<string>("");
   const [viewMode, setViewMode] = useState<"grid" | "epg">("grid");
   const [loading, setLoading] = useState<boolean>(true);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
+  const [hasMore, setHasMore] = useState<boolean>(false);
+  const [allOffset, setAllOffset] = useState<number>(0);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
@@ -73,21 +78,32 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
     return () => window.clearTimeout(t);
   }, [toastMsg]);
 
-  // Initial load: categories, channels, 24h recent channel history, layout pref
+  // Debounce search query (250ms)
+  useEffect(() => {
+    const id = window.setTimeout(() => {
+      setDebouncedSearch(searchQuery);
+    }, 250);
+    return () => window.clearTimeout(id);
+  }, [searchQuery]);
+
+  // Initial load: categories, 24h recent channel history, layout pref, favorite categories
   useEffect(() => {
     let cancelled = false;
-    setLoading(true);
 
     Promise.all([
       tauriApi.getCategories("LIVE_TV"),
-      tauriApi.getChannels(undefined, undefined, 2000, 0),
       tauriApi.getHistory().catch(() => []),
       tauriApi.getPrefs().catch(() => null),
+      tauriApi.getFavoriteCategories("LIVE_TV").catch(() => []),
     ])
-      .then(([cats, chs, history, prefs]) => {
+      .then(([cats, history, prefs, dbFavCats]) => {
         if (cancelled) return;
+        if (dbFavCats.length > 0) {
+          const next = new Set(dbFavCats.map((c) => c.categoryName));
+          setFavoriteCategories(next);
+          saveStoredFavoriteCategories(next);
+        }
         setCategories(cats.filter((c) => !c.isHidden));
-        setAllChannels(chs.filter((c) => !c.isHidden));
 
         const cutoff = Date.now() - RECENT_WINDOW_MS;
         const recentIds = history
@@ -101,16 +117,134 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
         }
       })
       .catch((err) => {
-        console.error("LiveScreen load error:", err);
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
+        console.error("LiveScreen initial load error:", err);
       });
 
     return () => {
       cancelled = true;
     };
   }, []);
+
+  // Load channels whenever selectedCategory or debouncedSearch changes
+  useEffect(() => {
+    let cancelled = false;
+    const q = debouncedSearch.trim();
+
+    setLoading(true);
+    setHasMore(false);
+    setAllOffset(0);
+
+    const load = async () => {
+      try {
+        if (q.length >= 2) {
+          const res = await tauriApi.searchGlobal(q);
+          if (cancelled) return;
+          let matched = res.channels.filter((c) => !c.isHidden);
+          if (selectedCategory === RECENT_CATEGORY) {
+            const recentSet = new Set(recentChannelIds);
+            matched = matched.filter((c) => recentSet.has(c.id));
+          } else if (selectedCategory !== ALL_CATEGORY) {
+            matched = matched.filter((c) => (c.category ?? "") === selectedCategory);
+          }
+          setChannels(matched);
+          setHasMore(false);
+          return;
+        }
+
+        if (selectedCategory === RECENT_CATEGORY) {
+          if (recentChannelIds.length === 0) {
+            if (!cancelled) {
+              setChannels([]);
+              setHasMore(false);
+            }
+            return;
+          }
+          const allList = await tauriApi.getChannels(undefined, undefined, undefined, 0);
+          if (cancelled) return;
+          const mapById = new Map(
+            allList.filter((c) => !c.isHidden).map((c) => [c.id, c])
+          );
+          const recents = recentChannelIds
+            .map((id) => mapById.get(id))
+            .filter((c): c is Channel => Boolean(c));
+          setChannels(recents);
+          setHasMore(false);
+          return;
+        }
+
+        if (selectedCategory === ALL_CATEGORY) {
+          const chunk = await tauriApi.getChannels(
+            undefined,
+            undefined,
+            ALL_CHANNELS_PAGE_SIZE,
+            0
+          );
+          if (cancelled) return;
+          setChannels(chunk.filter((c) => !c.isHidden));
+          setAllOffset(chunk.length);
+          setHasMore(chunk.length === ALL_CHANNELS_PAGE_SIZE);
+          return;
+        }
+
+        const catChannels = await tauriApi.getChannels(
+          undefined,
+          selectedCategory,
+          undefined,
+          0
+        );
+        if (cancelled) return;
+        setChannels(catChannels.filter((c) => !c.isHidden));
+        setHasMore(false);
+      } catch (err) {
+        console.error("LiveScreen loadChannels error:", err);
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    load();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCategory, debouncedSearch, recentChannelIds]);
+
+  const handleLoadMoreChannels = useCallback(async () => {
+    if (
+      loadingMore ||
+      !hasMore ||
+      selectedCategory !== ALL_CATEGORY ||
+      debouncedSearch.trim().length >= 2
+    ) {
+      return;
+    }
+    setLoadingMore(true);
+    try {
+      const chunk = await tauriApi.getChannels(
+        undefined,
+        undefined,
+        ALL_CHANNELS_PAGE_SIZE,
+        allOffset
+      );
+      const visible = chunk.filter((c) => !c.isHidden);
+      setChannels((prev) => {
+        const seen = new Set(prev.map((c) => c.id));
+        const next = [...prev];
+        for (const ch of visible) {
+          if (!seen.has(ch.id)) {
+            seen.add(ch.id);
+            next.push(ch);
+          }
+        }
+        return next;
+      });
+      setAllOffset((prev) => prev + chunk.length);
+      setHasMore(chunk.length === ALL_CHANNELS_PAGE_SIZE);
+    } catch (err) {
+      console.error("LiveScreen loadMore error:", err);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [loadingMore, hasMore, selectedCategory, debouncedSearch, allOffset]);
 
   const handleToggleFavoriteCategory = useCallback(
     async (e: React.MouseEvent, categoryName: string) => {
@@ -153,30 +287,23 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
     return sortedCats;
   }, [categories, favoriteCategories]);
 
-  // Filtered channels based on selected category + search query
-  const filteredChannels = useMemo(() => {
-    let base: Channel[];
-    if (selectedCategory === RECENT_CATEGORY) {
-      const mapById = new Map(allChannels.map((c) => [c.id, c]));
-      base = recentChannelIds
-        .map((id) => mapById.get(id))
-        .filter((c): c is Channel => Boolean(c));
-    } else if (selectedCategory === ALL_CATEGORY) {
-      base = allChannels;
-    } else {
-      base = allChannels.filter(
-        (c) => (c.category ?? "") === selectedCategory
-      );
-    }
+  const totalChannelCount = useMemo(
+    () => categories.reduce((sum, c) => sum + c.itemCount, 0),
+    [categories]
+  );
 
+  // Filtered channels (for 1-char search before searchGlobal kicks in at >=2 chars)
+  const filteredChannels = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
+    if (!q || debouncedSearch.trim().length >= 2) {
+      return channels;
+    }
+    return channels.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
         (c.category ?? "").toLowerCase().includes(q)
     );
-  }, [allChannels, recentChannelIds, selectedCategory, searchQuery]);
+  }, [channels, searchQuery, debouncedSearch]);
 
   // Load current EPG program for visible channels in Grid mode (first 60)
   useEffect(() => {
@@ -373,7 +500,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
               {ALL_CATEGORY}
             </span>
             <span style={{ fontSize: 11, color: "var(--text-secondary)" }}>
-              {allChannels.length}
+              {totalChannelCount}
             </span>
           </button>
         </div>
@@ -871,6 +998,36 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
                 </GlassCard>
               );
             })}
+            {hasMore &&
+              selectedCategory === ALL_CATEGORY &&
+              debouncedSearch.trim().length < 2 && (
+                <div
+                  style={{
+                    gridColumn: "1 / -1",
+                    display: "flex",
+                    justifyContent: "center",
+                    paddingTop: 8,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={handleLoadMoreChannels}
+                    disabled={loadingMore}
+                    className="glass-card tv-focus-pill"
+                    style={{
+                      padding: "10px 24px",
+                      borderRadius: 12,
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: "var(--text-primary)",
+                      cursor: loadingMore ? "default" : "pointer",
+                      opacity: loadingMore ? 0.65 : 1,
+                    }}
+                  >
+                    {loadingMore ? "Caricamento..." : "Carica altri canali"}
+                  </button>
+                </div>
+              )}
           </div>
         )}
       </main>

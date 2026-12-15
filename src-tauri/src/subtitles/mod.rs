@@ -55,17 +55,17 @@ pub struct SubtitleInfo {
     pub fps: Option<f64>,
 }
 
-#[derive(Debug, Clone, Default)]
-struct AuthState {
-    base_url: String,
-    token: Option<String>,
-    token_expiry_ms: i64,
-    username: Option<String>,
-    password: Option<String>,
-    user_id: i64,
-    vip: bool,
-    remaining_downloads: i32,
-    auth_failed: bool,
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AuthState {
+    pub base_url: String,
+    pub token: Option<String>,
+    pub token_expiry_ms: i64,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub user_id: i64,
+    pub vip: bool,
+    pub remaining_downloads: i32,
+    pub auth_failed: bool,
 }
 
 #[derive(Debug, Default)]
@@ -107,6 +107,17 @@ impl OpenSubtitlesClient {
     pub fn with_api_key(mut self, api_key: impl Into<String>) -> Self {
         self.api_key = api_key.into().trim().to_string();
         self
+    }
+
+    pub fn restore_auth_sync(&self, mut auth: AuthState) {
+        if auth.base_url.trim().is_empty() {
+            auth.base_url = DEFAULT_BASE_URL.to_string();
+        }
+        *self.auth.blocking_lock() = auth;
+    }
+
+    pub async fn auth_snapshot(&self) -> AuthState {
+        self.auth.lock().await.clone()
     }
 
     fn api_headers(&self, bearer_token: Option<&str>) -> HeaderMap {

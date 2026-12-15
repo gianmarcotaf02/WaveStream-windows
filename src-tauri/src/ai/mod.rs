@@ -471,9 +471,9 @@ fn truncate_for_display(plot: &str) -> String {
     if chars.len() <= MAX_DISPLAY_CHARS {
         plot.to_string()
     } else {
-        let mut s: String = chars[..MAX_DISPLAY_CHARS].iter().collect();
-        s.push_str("...");
-        s
+        let start = chars.len() - MAX_DISPLAY_CHARS;
+        let tail: String = chars[start..].iter().collect();
+        format!("...{tail}")
     }
 }
 

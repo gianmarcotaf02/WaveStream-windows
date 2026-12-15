@@ -88,15 +88,13 @@ impl VideoLayoutMode {
                 height: h,
             },
             VideoLayoutMode::LiveMiniPanel => {
-                // 42% right-side mini panel preview
+                // Left 42% video area alongside the right 58% channel panel
                 let panel_w = ((w as f32) * 0.42).round() as i32;
-                let panel_h = ((h as f32) * 0.42).round() as i32;
-                let margin = 24;
                 VideoRect {
-                    x: (w - panel_w - margin).max(0),
-                    y: margin,
+                    x: 0,
+                    y: 0,
                     width: panel_w.max(1),
-                    height: panel_h.max(1),
+                    height: h,
                 }
             }
             VideoLayoutMode::Multiscreen { slot, total_slots } => {
@@ -414,8 +412,10 @@ mod tests {
     #[test]
     fn test_layout_rects() {
         let mini = VideoLayoutMode::LiveMiniPanel.compute_rect(1920, 1080);
+        assert_eq!(mini.x, 0);
+        assert_eq!(mini.y, 0);
         assert_eq!(mini.width, 806);
-        assert_eq!(mini.height, 454);
+        assert_eq!(mini.height, 1080);
 
         let m2 = VideoLayoutMode::Multiscreen { slot: 1, total_slots: 2 }.compute_rect(1920, 1080);
         assert_eq!(m2.x, 960);

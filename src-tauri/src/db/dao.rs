@@ -613,10 +613,33 @@ impl Database {
         include_hidden: bool,
     ) -> Result<Vec<Category>> {
         self.with_conn(|conn| {
-            let content_table = match category_type {
-                CategoryType::Movie => "movies",
-                CategoryType::Series => "series",
-                CategoryType::LiveTv => "channels",
+            let counts_subquery = match category_type {
+                CategoryType::Movie => {
+                    "SELECT category, COUNT(DISTINCT movie_id) AS cnt
+                     FROM (
+                         SELECT id AS movie_id, category
+                         FROM movies
+                         WHERE playlistId = ?1 AND isHidden = 0 AND category IS NOT NULL
+                         UNION
+                         SELECT mc.movieId AS movie_id, mc.category
+                         FROM movie_categories mc
+                         JOIN movies m ON m.id = mc.movieId
+                         WHERE mc.playlistId = ?1 AND m.isHidden = 0
+                     )
+                     GROUP BY category"
+                }
+                CategoryType::Series => {
+                    "SELECT category, COUNT(*) AS cnt
+                     FROM series
+                     WHERE playlistId = ?1 AND isHidden = 0
+                     GROUP BY category"
+                }
+                CategoryType::LiveTv => {
+                    "SELECT category, COUNT(*) AS cnt
+                     FROM channels
+                     WHERE playlistId = ?1 AND isHidden = 0
+                     GROUP BY category"
+                }
             };
             let hidden_clause = if include_hidden { "" } else { "AND c.isHidden = 0 " };
             let sql = format!(
@@ -624,10 +647,7 @@ impl Database {
                         COALESCE(counts.cnt, c.itemCount) AS itemCount
                  FROM categories c
                  LEFT JOIN (
-                     SELECT category, COUNT(*) AS cnt
-                     FROM {content_table}
-                     WHERE playlistId = ?1 AND isHidden = 0
-                     GROUP BY category
+                     {counts_subquery}
                  ) counts ON counts.category = c.name
                  WHERE c.playlistId = ?1 AND c.type = ?2 {hidden_clause}
                  ORDER BY c.displayOrder ASC, c.name ASC"
@@ -638,6 +658,50 @@ impl Database {
                 row_to_category,
             )?;
             rows.collect()
+        })
+    }
+
+    pub fn refresh_category_item_counts(&self, playlist_id: i64) -> Result<()> {
+        self.with_tx(|tx| {
+            tx.execute(
+                "UPDATE categories
+                 SET itemCount = COALESCE(
+                     (SELECT COUNT(*) FROM channels ch
+                      WHERE ch.playlistId = ?1 AND ch.isHidden = 0 AND ch.category = categories.name),
+                     0
+                 )
+                 WHERE playlistId = ?1 AND type = 'LIVE_TV'",
+                params![playlist_id],
+            )?;
+            tx.execute(
+                "UPDATE categories
+                 SET itemCount = COALESCE(
+                     (SELECT COUNT(*) FROM series s
+                      WHERE s.playlistId = ?1 AND s.isHidden = 0 AND s.category = categories.name),
+                     0
+                 )
+                 WHERE playlistId = ?1 AND type = 'SERIES'",
+                params![playlist_id],
+            )?;
+            tx.execute(
+                "UPDATE categories
+                 SET itemCount = COALESCE(
+                     (SELECT COUNT(DISTINCT movie_id) FROM (
+                         SELECT id AS movie_id
+                         FROM movies
+                         WHERE playlistId = ?1 AND isHidden = 0 AND category = categories.name
+                         UNION
+                         SELECT mc.movieId AS movie_id
+                         FROM movie_categories mc
+                         JOIN movies m ON m.id = mc.movieId
+                         WHERE mc.playlistId = ?1 AND m.isHidden = 0 AND mc.category = categories.name
+                     )),
+                     0
+                 )
+                 WHERE playlistId = ?1 AND type = 'MOVIE'",
+                params![playlist_id],
+            )?;
+            Ok(())
         })
     }
 
@@ -3410,5 +3474,136 @@ mod tests {
         assert_eq!(dazn1.len(), 1);
         assert_eq!(dazn1[0].name, "DAZN 1 HD");
         assert!(db.get_channels_fingerprint().unwrap().starts_with("2|"));
+    }
+
+    #[test]
+    fn movie_categories_union_counts_and_refresh() {
+        let db = Database::open_in_memory().unwrap();
+        let pid = db.insert_playlist(&sample_playlist()).unwrap();
+
+        db.upsert_categories_batch(&[
+            Category {
+                id: 0,
+                playlist_id: pid,
+                name: "Azione".to_string(),
+                category_type: CategoryType::Movie,
+                external_id: Some("1".to_string()),
+                display_order: 0,
+                is_hidden: false,
+                is_expanded: true,
+                icon_url: None,
+                item_count: 0,
+            },
+            Category {
+                id: 0,
+                playlist_id: pid,
+                name: "Saga Matrix".to_string(),
+                category_type: CategoryType::Movie,
+                external_id: Some("2".to_string()),
+                display_order: 1,
+                is_hidden: false,
+                is_expanded: true,
+                icon_url: None,
+                item_count: 0,
+            },
+        ])
+        .unwrap();
+
+        let movie = Movie {
+            id: 0,
+            playlist_id: pid,
+            name: "The Matrix (1999)".to_string(),
+            clean_name: Some("The Matrix".to_string()),
+            group_key: Some("the_matrix_1999".to_string()),
+            stream_count: 1,
+            stream_url: "http://stream/matrix".to_string(),
+            logo_url: None,
+            category: Some("Azione".to_string()),
+            category_id: Some("1".to_string()),
+            trending_category: None,
+            xtream_stream_id: Some(100),
+            xtream_plot: None,
+            xtream_backdrop_url: None,
+            xtream_cast: None,
+            xtream_director: None,
+            xtream_genre: None,
+            xtream_rating: None,
+            xtream_youtube_trailer: None,
+            container_extension: Some("mkv".to_string()),
+            tmdb_id: None,
+            tmdb_poster_path: None,
+            tmdb_backdrop_path: None,
+            tmdb_title: None,
+            tmdb_original_title: None,
+            tmdb_overview: None,
+            tmdb_release_date: None,
+            tmdb_vote_average: None,
+            tmdb_vote_count: None,
+            tmdb_popularity: None,
+            tmdb_genres: None,
+            tmdb_runtime: None,
+            tmdb_cast: None,
+            tmdb_director: None,
+            tmdb_cast_json: None,
+            tmdb_crew_json: None,
+            tmdb_imdb_id: None,
+            tmdb_trailer_key: None,
+            tmdb_age_rating: None,
+            tmdb_age_rating_checked_at: None,
+            tmdb_logo_path: None,
+            tmdb_logo_options_json: None,
+            duration: None,
+            video_codec: None,
+            audio_codec: None,
+            resolution: None,
+            year: Some(1999),
+            is_hidden: false,
+            added_at: 1000,
+            tmdb_last_fetch_at: None,
+            playlist_order: 0,
+            omdb_imdb_rating: None,
+            omdb_rotten_tomatoes_score: None,
+            omdb_metacritic_score: None,
+            omdb_audience_score: None,
+            omdb_last_fetch_at: None,
+        };
+        let movie_id = db.insert_movie(&movie).unwrap();
+
+        db.insert_movie_category(&MovieCategory {
+            id: 0,
+            movie_id,
+            playlist_id: pid,
+            category: "Saga Matrix".to_string(),
+            category_id: Some("2".to_string()),
+            added_at: 1000,
+        })
+        .unwrap();
+
+        let cats = db
+            .get_categories_by_type(pid, CategoryType::Movie, false)
+            .unwrap();
+        let azione = cats.iter().find(|c| c.name == "Azione").unwrap();
+        let saga = cats.iter().find(|c| c.name == "Saga Matrix").unwrap();
+        assert_eq!(azione.item_count, 1);
+        assert_eq!(saga.item_count, 1);
+
+        db.refresh_category_item_counts(pid).unwrap();
+
+        db.with_conn(|conn| {
+            let saga_count: i32 = conn.query_row(
+                "SELECT itemCount FROM categories WHERE playlistId = ?1 AND type = 'MOVIE' AND name = 'Saga Matrix'",
+                params![pid],
+                |r| r.get(0),
+            )?;
+            let azione_count: i32 = conn.query_row(
+                "SELECT itemCount FROM categories WHERE playlistId = ?1 AND type = 'MOVIE' AND name = 'Azione'",
+                params![pid],
+                |r| r.get(0),
+            )?;
+            assert_eq!(saga_count, 1);
+            assert_eq!(azione_count, 1);
+            Ok(())
+        })
+        .unwrap();
     }
 }

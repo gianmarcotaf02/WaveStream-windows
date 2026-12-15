@@ -37,9 +37,9 @@ export const AllCategoriesScreen: React.FC<AllCategoriesScreenProps> = ({
     setError(null);
     try {
       const catType = isMovies ? "MOVIE" : "SERIES";
-      const [cats, favs] = await Promise.all([
+      const [cats, favCats] = await Promise.all([
         tauriApi.getCategories(catType),
-        tauriApi.getFavorites().catch(() => []),
+        tauriApi.getFavoriteCategories(catType).catch(() => []),
       ]);
 
       const visibleCats = (cats as Category[]).filter((c) => !c.isHidden);
@@ -58,20 +58,7 @@ export const AllCategoriesScreen: React.FC<AllCategoriesScreenProps> = ({
 
       setCategories([viewAllEntry, ...mapped]);
 
-      const favSet = new Set<string>();
-      for (const f of favs) {
-        if (f.category) {
-          favSet.add(f.category);
-        }
-        if (
-          (isMovies && f.contentType === "MOVIE") ||
-          (!isMovies && f.contentType === "SERIES")
-        ) {
-          if (f.contentId === 0 && f.title) {
-            favSet.add(f.title);
-          }
-        }
-      }
+      const favSet = new Set<string>(favCats.map((c) => c.categoryName));
       setFavoriteNames(favSet);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Errore nel caricamento delle categorie");

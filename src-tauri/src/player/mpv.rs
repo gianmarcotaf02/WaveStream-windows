@@ -13,8 +13,8 @@ use tokio::sync::Mutex;
 pub const MAX_BUFFERING_RETRIES: u32 = 8;
 pub const FIRST_RETRY_DELAY_MS: u64 = 3_000;
 pub const MAX_RETRY_DELAY_MS: u64 = 30_000;
-pub const INITIAL_BUFFERING_TIMEOUT_MS: u64 = 6_000;
-pub const REBUFFER_TIMEOUT_MS: u64 = 3_000;
+pub const INITIAL_BUFFERING_TIMEOUT_MS: u64 = 3_000;
+pub const REBUFFER_TIMEOUT_MS: u64 = 6_000;
 pub const LIVE_TIMESHIFT_STEP_MS: i64 = 10_000;
 pub const LIVE_EDGE_THRESHOLD_MS: i64 = 5_000;
 
@@ -354,6 +354,15 @@ impl MpvEngine {
         self.apply_mode_options(is_live, false);
     }
 
+    pub fn apply_user_prefs(&self, alang: &str, slang: &str, subs_enabled: bool) {
+        let audio = if alang.trim().is_empty() { "ita,it,eng,en" } else { alang.trim() };
+        self.set_property_best_effort("alang", audio);
+        if !slang.trim().is_empty() {
+            self.set_property_best_effort("slang", slang.trim());
+        }
+        self.set_property_best_effort("sid", if subs_enabled { "auto" } else { "no" });
+    }
+
     pub fn set_option(&self, name: &str, value: &str) -> Result<(), MpvError> {
         let c_name = CString::new(name).map_err(|_| MpvError::InvalidString)?;
         let c_val = CString::new(value).map_err(|_| MpvError::InvalidString)?;
@@ -573,24 +582,17 @@ impl MpvEngine {
             return;
         }
         if let Some(retry_at) = self.next_retry_at {
-            if Instant::now() >= retry_at {
-                self.next_retry_at = None;
-                let current_url = self
-                    .stream_variants
-                    .get(self.variant_index)
-                    .cloned()
-                    .unwrap_or_default();
-                if !current_url.is_empty() {
-                    let _ = self.command(&["loadfile", &current_url, "replace"]);
-                }
+            if Instant::now() < retry_at {
+                return;
             }
-            return;
+            self.next_retry_at = None;
         }
         if snapshot.buffering {
             let started = self.buffering_since.get_or_insert_with(Instant::now);
             if started.elapsed() >= Duration::from_millis(self.buffering_timeout_ms()) {
                 self.buffering_since = None;
                 if let Ok(Some(delay_ms)) = self.on_buffering_timeout() {
+                    // Cooldown before checking for another stall; on_buffering_timeout already issued loadfile
                     self.next_retry_at = Some(Instant::now() + Duration::from_millis(delay_ms));
                 }
             }

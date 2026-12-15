@@ -7,6 +7,7 @@ import {
   History,
   Search,
   Settings,
+  Shuffle,
 } from "lucide-react";
 import { GlassDropdownMenu, GlassDropdownMenuItem } from "../../components";
 import { MainTab, NavProps } from "../../navigation/routes";
@@ -15,6 +16,7 @@ export interface MiniTopBarProps {
   profileName: string;
   selectedTab: MainTab;
   onTabSelected: (tab: MainTab) => void;
+  onRandomClick?: () => void;
   nav: NavProps;
 }
 
@@ -36,6 +38,7 @@ export const MiniTopBar: React.FC<MiniTopBarProps> = ({
   profileName,
   selectedTab,
   onTabSelected,
+  onRandomClick,
   nav,
 }) => {
   const [clock, setClock] = useState(formatClock);
@@ -117,21 +120,32 @@ export const MiniTopBar: React.FC<MiniTopBarProps> = ({
         boxSizing: "border-box",
       }}
     >
-      {/* Left: Dynamic Greeting */}
-      <div
-        style={{
-          flex: 1,
-          minWidth: 0,
-          fontFamily: "var(--font-display)",
-          fontSize: 16,
-          fontWeight: 600,
-          color: "var(--text-primary)",
-          whiteSpace: "nowrap",
-          overflow: "hidden",
-          textOverflow: "ellipsis",
-        }}
-      >
-        {greeting}
+      {/* Left: Dynamic Greeting (clickable to switch profile) */}
+      <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center" }}>
+        <button
+          type="button"
+          title="Cambia profilo"
+          onClick={() => nav.navigate({ name: "profileSelection" })}
+          className="tv-focus-pill"
+          style={{
+            border: "none",
+            background: "transparent",
+            padding: "4px 10px",
+            borderRadius: 9999,
+            fontFamily: "var(--font-display)",
+            fontSize: 16,
+            fontWeight: 600,
+            color: "var(--text-primary)",
+            whiteSpace: "nowrap",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            cursor: "pointer",
+            textAlign: "left",
+            maxWidth: "100%",
+          }}
+        >
+          {greeting}
+        </button>
       </div>
 
       {/* Center: MainNavPill */}
@@ -353,6 +367,19 @@ export const MiniTopBar: React.FC<MiniTopBarProps> = ({
               margin: "0 4px",
             }}
           />
+
+          {onRandomClick && (
+            <button
+              type="button"
+              title="Sorprendimi"
+              aria-label="Sorprendimi"
+              onClick={onRandomClick}
+              className="tv-focus-pill"
+              style={iconBtnStyle(false)}
+            >
+              <Shuffle size={16} />
+            </button>
+          )}
 
           <button
             type="button"

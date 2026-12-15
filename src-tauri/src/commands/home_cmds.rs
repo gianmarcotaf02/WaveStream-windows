@@ -601,7 +601,7 @@ pub async fn get_tab_data(
             .ok()
             .flatten()
             .and_then(|p| p.selected_genres)
-            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .map(|raw| parse_selected_genres(&raw))
             .unwrap_or_default()
     } else {
         Vec::new()
@@ -982,6 +982,65 @@ pub async fn get_tab_data(
     Ok(resp)
 }
 
+fn map_tmdb_genre_id_to_italian(id: &str) -> Option<&'static str> {
+    match id.trim() {
+        "28" => Some("Azione"),
+        "12" => Some("Avventura"),
+        "16" => Some("Animazione"),
+        "35" => Some("Commedia"),
+        "80" => Some("Crime"),
+        "99" => Some("Documentario"),
+        "18" => Some("Dramma"),
+        "10751" => Some("Famiglia"),
+        "14" => Some("Fantasy"),
+        "36" => Some("Storia"),
+        "27" => Some("Horror"),
+        "10402" => Some("Musica"),
+        "9648" => Some("Mistero"),
+        "10749" => Some("Romance"),
+        "878" => Some("Fantascienza"),
+        "53" => Some("Thriller"),
+        "10752" => Some("Guerra"),
+        "37" => Some("Western"),
+        _ => None,
+    }
+}
+
+pub fn parse_selected_genres(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    if let Ok(list) = serde_json::from_str::<Vec<String>>(trimmed) {
+        return list
+            .into_iter()
+            .filter_map(|s| {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else if let Some(mapped) = map_tmdb_genre_id_to_italian(t) {
+                    Some(mapped.to_string())
+                } else {
+                    Some(t.to_string())
+                }
+            })
+            .collect();
+    }
+    trimmed
+        .split(',')
+        .filter_map(|part| {
+            let t = part.trim();
+            if t.is_empty() {
+                None
+            } else if let Some(mapped) = map_tmdb_genre_id_to_italian(t) {
+                Some(mapped.to_string())
+            } else {
+                Some(t.to_string())
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1037,6 +1096,14 @@ mod tests {
         let tokens = genre_match_tokens("Fantascienza");
         assert!(tokens.contains(&"fantascienza".to_string()));
         assert!(tokens.contains(&"sci-fi".to_string()));
+        assert_eq!(
+            parse_selected_genres("28,12,878"),
+            vec!["Azione", "Avventura", "Fantascienza"]
+        );
+        assert_eq!(
+            parse_selected_genres(r#"["Azione","Commedia"]"#),
+            vec!["Azione", "Commedia"]
+        );
     }
 
     #[test]

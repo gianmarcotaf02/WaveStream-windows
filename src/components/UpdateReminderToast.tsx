@@ -31,10 +31,16 @@ export const UpdateReminderToast: React.FC<UpdateReminderToastProps> = ({
   useEffect(() => {
     if (!onCheckTrigger || checkedRef.current) return;
     checkedRef.current = true;
-    tauriApi
-      .checkUpdate()
-      .then((res) => {
+    Promise.all([
+      tauriApi.checkUpdate(),
+      tauriApi.getPrefs().catch(() => null),
+    ])
+      .then(([res, prefs]) => {
         if (res.status === "update_available") {
+          const dismissedVer = prefs?.updateBannerDismissedVersion ?? 0;
+          if (!res.info.force_update && dismissedVer >= res.info.version_code) {
+            return;
+          }
           setUpdateInfo(res.info);
         }
       })
@@ -73,27 +79,44 @@ export const UpdateReminderToast: React.FC<UpdateReminderToastProps> = ({
     }
   };
 
-  return (
+  const card = (
     <aside
       aria-label="Aggiornamento disponibile"
       className="animate-cascade-in"
-      style={{
-        position: "fixed",
-        top: 48,
-        right: 20,
-        zIndex: 95,
-        width: 340,
-        padding: "16px 18px",
-        borderRadius: 16,
-        background: "rgba(10, 18, 30, 0.88)",
-        backdropFilter: "blur(18px)",
-        WebkitBackdropFilter: "blur(18px)",
-        border: "1px solid rgba(var(--accent-rgb), 0.45)",
-        boxShadow: "0 18px 48px rgba(0, 0, 0, 0.65)",
-        display: "flex",
-        flexDirection: "column",
-        gap: 10,
-      }}
+      style={
+        updateInfo.force_update
+          ? {
+              width: 400,
+              maxWidth: "92vw",
+              padding: "20px 22px",
+              borderRadius: 18,
+              background: "rgba(10, 18, 30, 0.96)",
+              backdropFilter: "blur(20px)",
+              WebkitBackdropFilter: "blur(20px)",
+              border: "1px solid rgba(var(--accent-rgb), 0.55)",
+              boxShadow: "0 24px 64px rgba(0, 0, 0, 0.80)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 12,
+            }
+          : {
+              position: "fixed",
+              top: 48,
+              right: 20,
+              zIndex: 95,
+              width: 360,
+              padding: "16px 18px",
+              borderRadius: 16,
+              background: "rgba(10, 18, 30, 0.88)",
+              backdropFilter: "blur(18px)",
+              WebkitBackdropFilter: "blur(18px)",
+              border: "1px solid rgba(var(--accent-rgb), 0.45)",
+              boxShadow: "0 18px 48px rgba(0, 0, 0, 0.65)",
+              display: "flex",
+              flexDirection: "column",
+              gap: 10,
+            }
+      }
     >
       <div
         style={{
@@ -270,28 +293,85 @@ export const UpdateReminderToast: React.FC<UpdateReminderToastProps> = ({
         </button>
 
         {!updateInfo.force_update && (
-          <button
-            type="button"
-            disabled={downloading}
-            onClick={() => setDismissed(true)}
-            className="tv-focus"
-            style={{
-              padding: "8px 14px",
-              borderRadius: 9999,
-              border: "1px solid var(--surface-border-strong)",
-              background: "rgba(255, 255, 255, 0.06)",
-              color: "var(--text-primary)",
-              fontFamily: "var(--font-body)",
-              fontSize: 12.5,
-              fontWeight: 600,
-              cursor: downloading ? "default" : "pointer",
-              opacity: downloading ? 0.5 : 1,
-            }}
-          >
-            Rimanda
-          </button>
+          <>
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={() => setDismissed(true)}
+              className="tv-focus"
+              style={{
+                padding: "8px 12px",
+                borderRadius: 9999,
+                border: "1px solid var(--surface-border-strong)",
+                background: "rgba(255, 255, 255, 0.06)",
+                color: "var(--text-primary)",
+                fontFamily: "var(--font-body)",
+                fontSize: 12.5,
+                fontWeight: 600,
+                cursor: downloading ? "default" : "pointer",
+                opacity: downloading ? 0.5 : 1,
+              }}
+            >
+              Rimanda
+            </button>
+            <button
+              type="button"
+              disabled={downloading}
+              onClick={() => {
+                setDismissed(true);
+                tauriApi
+                  .getPrefs()
+                  .then((p) =>
+                    tauriApi.updatePrefs({
+                      ...p,
+                      updateBannerDismissedVersion: updateInfo.version_code,
+                    })
+                  )
+                  .catch(() => {});
+              }}
+              className="tv-focus"
+              style={{
+                padding: "8px 12px",
+                borderRadius: 9999,
+                border: "1px solid var(--surface-border)",
+                background: "transparent",
+                color: "var(--text-secondary)",
+                fontFamily: "var(--font-body)",
+                fontSize: 12.5,
+                fontWeight: 600,
+                cursor: downloading ? "default" : "pointer",
+                opacity: downloading ? 0.5 : 1,
+              }}
+            >
+              Non ora
+            </button>
+          </>
         )}
       </div>
     </aside>
   );
+
+  if (updateInfo.force_update) {
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        style={{
+          position: "fixed",
+          inset: 0,
+          zIndex: 1100,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          background: "rgba(2, 5, 10, 0.78)",
+          backdropFilter: "blur(8px)",
+          WebkitBackdropFilter: "blur(8px)",
+        }}
+      >
+        {card}
+      </div>
+    );
+  }
+
+  return card;
 };

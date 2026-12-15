@@ -68,6 +68,8 @@ pub fn should_update_playlist(
 pub fn should_update_epg(
     mode: &str,
     interval: &str,
+    epg_auto_update: bool,
+    epg_interval_hours: i32,
     last_update_ms: i64,
     now_ms: i64,
     force: bool,
@@ -75,18 +77,26 @@ pub fn should_update_epg(
     if force || last_update_ms <= 0 {
         return true;
     }
-    if mode.eq_ignore_ascii_case("manual") {
+    if !epg_auto_update {
         return false;
     }
-    let interval_ms: i64 = match interval.trim().to_ascii_lowercase().as_str() {
-        "startup" => return true,
-        "3h" => 3 * 60 * 60 * 1000,
-        "6h" => 6 * 60 * 60 * 1000,
-        "12h" => 12 * 60 * 60 * 1000,
-        "24h" => 24 * 60 * 60 * 1000,
-        "3d" => 3 * 24 * 60 * 60 * 1000,
-        "weekly" => 7 * 24 * 60 * 60 * 1000,
-        _ => 12 * 60 * 60 * 1000,
+    if mode.eq_ignore_ascii_case("manual") && epg_interval_hours <= 0 {
+        return false;
+    }
+    let interval_ms: i64 = if !mode.eq_ignore_ascii_case("manual") {
+        match interval.trim().to_ascii_lowercase().as_str() {
+            "startup" => return true,
+            "3h" => 3 * 60 * 60 * 1000,
+            "6h" => 6 * 60 * 60 * 1000,
+            "12h" => 12 * 60 * 60 * 1000,
+            "24h" => 24 * 60 * 60 * 1000,
+            "48h" => 48 * 60 * 60 * 1000,
+            "3d" => 3 * 24 * 60 * 60 * 1000,
+            "weekly" => 7 * 24 * 60 * 60 * 1000,
+            _ => (epg_interval_hours.max(1) as i64) * 60 * 60 * 1000,
+        }
+    } else {
+        (epg_interval_hours.max(1) as i64) * 60 * 60 * 1000
     };
     now_ms - last_update_ms > interval_ms
 }
@@ -280,6 +290,8 @@ pub async fn run_loading_pipeline(
     if should_update_epg(
         &prefs.epg_update_mode,
         &prefs.epg_update_interval,
+        prefs.epg_auto_update,
+        prefs.epg_update_interval_hours,
         prefs.epg_last_update,
         now,
         force,
@@ -907,13 +919,15 @@ mod tests {
     #[test]
     fn test_should_update_epg_modes_and_intervals() {
         let now = 10_000_000_000;
-        assert!(should_update_epg("manual", "12h", 0, now, false));
-        assert!(!should_update_epg("manual", "startup", now - 1000, now, false));
-        assert!(should_update_epg("manual", "12h", now - 1000, now, true));
-        assert!(should_update_epg("auto", "startup", now - 1000, now, false));
+        assert!(should_update_epg("manual", "12h", false, 12, 0, now, false));
+        assert!(!should_update_epg("manual", "startup", false, 12, now - 1000, now, false));
+        assert!(should_update_epg("manual", "12h", false, 12, now - 1000, now, true));
+        assert!(should_update_epg("auto", "startup", true, 12, now - 1000, now, false));
         assert!(!should_update_epg(
             "auto",
             "6h",
+            true,
+            6,
             now - 2 * 3_600_000,
             now,
             false
@@ -921,6 +935,17 @@ mod tests {
         assert!(should_update_epg(
             "auto",
             "6h",
+            true,
+            6,
+            now - 7 * 3_600_000,
+            now,
+            false
+        ));
+        assert!(should_update_epg(
+            "manual",
+            "startup",
+            true,
+            6,
             now - 7 * 3_600_000,
             now,
             false

@@ -75,7 +75,8 @@ export const SplashScreen: React.FC<SplashScreenProps> = ({ nav }) => {
         ) {
           targetRouteRef.current = { name: "setup" };
         } else if (
-          prefs.autoStartMode === "SPECIFIC_PROFILE" &&
+          (prefs.autoStartMode === "SPECIFIC_PROFILE" ||
+            prefs.autoStartMode === "specific") &&
           prefs.autoStartProfileId != null
         ) {
           const target =

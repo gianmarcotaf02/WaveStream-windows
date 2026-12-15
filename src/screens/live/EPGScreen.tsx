@@ -11,7 +11,7 @@ const PX_PER_MINUTE = 3; // 180px per hour, 1080px for 6 hours
 const TIMELINE_HOURS = 6;
 const TIMELINE_MINUTES = TIMELINE_HOURS * 60;
 const TIMELINE_WIDTH = TIMELINE_MINUTES * PX_PER_MINUTE;
-const MAX_EPG_CHANNELS = 120;
+const EPG_PAGE_SIZE = 120;
 
 export interface EPGScreenProps extends Partial<NavProps> {
   embedded?: boolean;
@@ -37,6 +37,10 @@ export const EPGScreen: React.FC<EPGScreenProps> = ({
   onChannelClick,
 }) => {
   const [channels, setChannels] = useState<Channel[]>(externalChannels ?? []);
+  const [visibleCount, setVisibleCount] = useState<number>(EPG_PAGE_SIZE);
+  const [standaloneOffset, setStandaloneOffset] = useState<number>(0);
+  const [hasMoreStandalone, setHasMoreStandalone] = useState<boolean>(false);
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
   const [programsMap, setProgramsMap] = useState<Record<number, EpgProgram[]>>({});
   const [loading, setLoading] = useState<boolean>(!externalChannels);
   const [refreshingEpg, setRefreshingEpg] = useState<boolean>(false);
@@ -47,6 +51,8 @@ export const EPGScreen: React.FC<EPGScreenProps> = ({
   const [hoveredProgram, setHoveredProgram] = useState<EpgProgram | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fetchedIdsRef = useRef<Set<number>>(new Set());
+  const fetchedWindowRef = useRef<string>("");
 
   const windowEndMs = windowStartMs + TIMELINE_MINUTES * 60 * 1000;
 
@@ -62,16 +68,22 @@ export const EPGScreen: React.FC<EPGScreenProps> = ({
   useEffect(() => {
     if (externalChannels) {
       setChannels(externalChannels);
+      setVisibleCount(EPG_PAGE_SIZE);
+      setStandaloneOffset(0);
+      setHasMoreStandalone(false);
       setLoading(false);
       return;
     }
     let cancelled = false;
     setLoading(true);
     tauriApi
-      .getChannels(undefined, undefined, MAX_EPG_CHANNELS, 0)
+      .getChannels(undefined, undefined, EPG_PAGE_SIZE, 0)
       .then((list) => {
         if (!cancelled) {
           setChannels(list.filter((c) => !c.isHidden));
+          setStandaloneOffset(list.length);
+          setHasMoreStandalone(list.length === EPG_PAGE_SIZE);
+          setVisibleCount(EPG_PAGE_SIZE);
         }
       })
       .catch((err) => {
@@ -85,19 +97,78 @@ export const EPGScreen: React.FC<EPGScreenProps> = ({
     };
   }, [externalChannels]);
 
+  const visibleChannels = useMemo(
+    () => (externalChannels ? channels.slice(0, visibleCount) : channels),
+    [externalChannels, channels, visibleCount]
+  );
+
+  const hasMore = externalChannels
+    ? visibleCount < channels.length
+    : hasMoreStandalone;
+
+  const handleLoadMore = useCallback(async () => {
+    if (externalChannels) {
+      setVisibleCount((prev) => prev + EPG_PAGE_SIZE);
+      return;
+    }
+    if (loadingMore || !hasMoreStandalone) return;
+    setLoadingMore(true);
+    try {
+      const list = await tauriApi.getChannels(
+        undefined,
+        undefined,
+        EPG_PAGE_SIZE,
+        standaloneOffset
+      );
+      const visible = list.filter((c) => !c.isHidden);
+      setChannels((prev) => {
+        const seen = new Set(prev.map((c) => c.id));
+        const next = [...prev];
+        for (const ch of visible) {
+          if (!seen.has(ch.id)) {
+            seen.add(ch.id);
+            next.push(ch);
+          }
+        }
+        return next;
+      });
+      setStandaloneOffset((prev) => prev + list.length);
+      setHasMoreStandalone(list.length === EPG_PAGE_SIZE);
+    } catch (err) {
+      console.error("EPGScreen loadMore error:", err);
+    } finally {
+      setLoadingMore(false);
+    }
+  }, [externalChannels, loadingMore, hasMoreStandalone, standaloneOffset]);
+
   // Load EPG programs for visible channels within window
   const loadPrograms = useCallback(
-    async (targetChannels: Channel[], fromMs: number, toMs: number) => {
-      const slice = targetChannels.slice(0, MAX_EPG_CHANNELS);
-      if (slice.length === 0) {
-        setProgramsMap({});
-        return;
+    async (
+      targetChannels: Channel[],
+      fromMs: number,
+      toMs: number,
+      forceReset = false
+    ) => {
+      const windowKey = `${fromMs}-${toMs}`;
+      const windowChanged = fetchedWindowRef.current !== windowKey;
+      if (forceReset || windowChanged) {
+        fetchedWindowRef.current = windowKey;
+        fetchedIdsRef.current = new Set();
+        if (targetChannels.length === 0) {
+          setProgramsMap({});
+          return;
+        }
       }
+
+      const toFetch = targetChannels.filter(
+        (ch) => !fetchedIdsRef.current.has(ch.id)
+      );
+      if (toFetch.length === 0) return;
 
       const nextMap: Record<number, EpgProgram[]> = {};
       const batchSize = 12;
-      for (let i = 0; i < slice.length; i += batchSize) {
-        const batch = slice.slice(i, i + batchSize);
+      for (let i = 0; i < toFetch.length; i += batchSize) {
+        const batch = toFetch.slice(i, i + batchSize);
         const results = await Promise.all(
           batch.map(async (ch) => {
             try {
@@ -109,24 +180,30 @@ export const EPGScreen: React.FC<EPGScreenProps> = ({
           })
         );
         for (const r of results) {
+          fetchedIdsRef.current.add(r.id);
           nextMap[r.id] = r.progs;
         }
       }
-      setProgramsMap(nextMap);
+
+      if (forceReset || windowChanged) {
+        setProgramsMap(nextMap);
+      } else {
+        setProgramsMap((prev) => ({ ...prev, ...nextMap }));
+      }
     },
     []
   );
 
   useEffect(() => {
     let cancelled = false;
-    if (channels.length === 0) return;
-    loadPrograms(channels, windowStartMs, windowEndMs).then(() => {
+    if (visibleChannels.length === 0) return;
+    loadPrograms(visibleChannels, windowStartMs, windowEndMs).then(() => {
       if (cancelled) return;
     });
     return () => {
       cancelled = true;
     };
-  }, [channels, windowStartMs, windowEndMs, loadPrograms]);
+  }, [visibleChannels, windowStartMs, windowEndMs, loadPrograms]);
 
   const timeMarkers = useMemo(() => {
     const markers: { timeMs: number; label: string; x: number }[] = [];
@@ -163,7 +240,7 @@ export const EPGScreen: React.FC<EPGScreenProps> = ({
     setRefreshingEpg(true);
     try {
       await tauriApi.refreshEpg(undefined, true);
-      await loadPrograms(channels, windowStartMs, windowEndMs);
+      await loadPrograms(visibleChannels, windowStartMs, windowEndMs, true);
     } catch (err) {
       console.error("refreshEpg error:", err);
     } finally {
@@ -191,11 +268,6 @@ export const EPGScreen: React.FC<EPGScreenProps> = ({
       logoUrl: channel.logoUrl,
     });
   };
-
-  const visibleChannels = useMemo(
-    () => channels.slice(0, MAX_EPG_CHANNELS),
-    [channels]
-  );
 
   return (
     <div
@@ -481,7 +553,11 @@ export const EPGScreen: React.FC<EPGScreenProps> = ({
                     letterSpacing: "0.06em",
                   }}
                 >
-                  Canali ({visibleChannels.length})
+                  Canali ({visibleChannels.length}
+                  {externalChannels && channels.length > visibleChannels.length
+                    ? ` / ${channels.length}`
+                    : ""}
+                  )
                 </div>
 
                 {/* Time ruler */}
@@ -770,6 +846,45 @@ export const EPGScreen: React.FC<EPGScreenProps> = ({
                   </div>
                 );
               })}
+              {hasMore && (
+                <div
+                  style={{
+                    position: "sticky",
+                    left: 0,
+                    padding: "14px 20px",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 12,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={handleLoadMore}
+                    disabled={loadingMore}
+                    className="glass-card tv-focus-pill"
+                    style={{
+                      padding: "10px 20px",
+                      borderRadius: 12,
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: "var(--text-primary)",
+                      cursor: loadingMore ? "default" : "pointer",
+                      opacity: loadingMore ? 0.65 : 1,
+                    }}
+                  >
+                    {loadingMore
+                      ? "Caricamento..."
+                      : externalChannels
+                      ? "Carica altri canali"
+                      : "Carica altri"}
+                  </button>
+                  {externalChannels && (
+                    <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
+                      Mostrati {visibleChannels.length} di {channels.length}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         )}

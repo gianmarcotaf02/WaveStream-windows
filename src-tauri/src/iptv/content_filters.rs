@@ -1,5 +1,9 @@
 //! Content and category exclusion filters matching Android TV `ContentFilters.kt`.
 
+use std::sync::OnceLock;
+
+use regex::Regex;
+
 const ADULT_KEYWORDS: &[&str] = &[
     "xxx", "adult", "adults", "hot", "18+", "sex", "erotic", "erotica",
     "porno", "porn", "nude", "naked", "milf", "busty", "hentai",
@@ -65,10 +69,27 @@ fn has_word_tag(upper: &str, tag: &str) -> bool {
     mids.iter().any(|m| upper.contains(m))
 }
 
+fn adult_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        let parts: Vec<String> = ADULT_KEYWORDS
+            .iter()
+            .map(|&kw| {
+                if kw == "18+" {
+                    r"(?:^|[^a-z0-9])18\+(?:$|[^a-z0-9])".to_string()
+                } else {
+                    format!(r"\b{}\b", regex::escape(kw))
+                }
+            })
+            .collect();
+        Regex::new(&format!("(?i)(?:{})", parts.join("|")))
+            .expect("valid adult keywords regex")
+    })
+}
+
 pub fn is_adult_text(text: Option<&str>) -> bool {
     let Some(t) = text else { return false };
-    let lower = t.to_ascii_lowercase();
-    ADULT_KEYWORDS.iter().any(|kw| lower.contains(kw))
+    adult_regex().is_match(t)
 }
 
 pub fn is_adult_content(name: Option<&str>, category: Option<&str>) -> bool {
@@ -202,5 +223,39 @@ mod tests {
         assert!(!is_hidden_series_name("Dexter"));
         assert!(should_exclude_movie_from_hero(Some("Movie Trailer"), Some("Film")));
         assert!(!should_exclude_movie_from_hero(Some("The Matrix"), Some("Saga Matrix")));
+    }
+
+    #[test]
+    fn is_adult_text_avoids_false_positives_and_catches_true_positives() {
+        assert!(!is_adult_text(None));
+        assert!(!is_adult_text(Some("")));
+
+        let false_positives = [
+            "🇮🇹 Canali +2 e +3 ORE",
+            "🇮🇹 Canali Regionali",
+            "🇫🇷 FR Sport Canal+",
+            "Saga Transformers",
+            "Bruno Barbieri - 4 Hotel",
+            "Big Shot",
+            "All or Nothing: Tottenham Hotspur",
+            "Adobe Photoshop CC",
+        ];
+        for text in false_positives {
+            assert!(!is_adult_text(Some(text)), "expected false for {text:?}");
+        }
+
+        let true_positives = [
+            "🔞 XXX • Adulti [VIP]",
+            "🔞 XXX • Hot [VIP]",
+            "Film 18+",
+            "18+ Canali",
+            "Anal Only",
+            "Hot Shower",
+            "Porno HD",
+            "XXX Dildo Sex Machine",
+        ];
+        for text in true_positives {
+            assert!(is_adult_text(Some(text)), "expected true for {text:?}");
+        }
     }
 }

@@ -286,6 +286,14 @@ export interface Favorite {
   addedAt: number;
 }
 
+export interface FavoriteCategory {
+  id: number;
+  profileId: number;
+  categoryType: string;
+  categoryName: string;
+  addedAt: number;
+}
+
 export interface CustomGroup {
   id: number;
   profileId: number;
@@ -897,6 +905,8 @@ export const tauriApi = {
   ) => invoke<boolean>("toggle_favorite", { contentType, contentId, title, posterUrl, category }),
   toggleCategoryFavorite: (categoryType: string, categoryName: string) =>
     invoke<boolean>("toggle_category_favorite", { categoryType, categoryName }),
+  getFavoriteCategories: (categoryType?: string) =>
+    invoke<FavoriteCategory[]>("get_favorite_categories", { categoryType }),
   getFavorites: () => invoke<Favorite[]>("get_favorites"),
   getCustomGroups: () => invoke<CustomGroup[]>("get_custom_groups"),
   createCustomGroup: (name: string, description?: string, color?: string) =>

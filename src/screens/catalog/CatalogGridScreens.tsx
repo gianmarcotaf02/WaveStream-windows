@@ -225,13 +225,13 @@ export const CategoryScreen: React.FC<CategoryScreenProps> = ({
       const watched = extractWatchedSets(history);
 
       if (categoryType === "movie") {
-        const movies = await tauriApi.getMovies(undefined, categoryName, 1000, 0);
+        const movies = await tauriApi.getMovies(undefined, categoryName, undefined, 0);
         setItems(movies.map((m) => movieToGridItem(m, watched.movies)));
       } else if (categoryType === "series") {
-        const series = await tauriApi.getSeries(undefined, categoryName, 1000, 0);
+        const series = await tauriApi.getSeries(undefined, categoryName, undefined, 0);
         setItems(series.map((s) => seriesToGridItem(s, watched.series)));
       } else {
-        const channels = await tauriApi.getChannels(undefined, categoryName, 1000, 0);
+        const channels = await tauriApi.getChannels(undefined, categoryName, undefined, 0);
         setItems(channels.map(channelToGridItem));
       }
     } catch (err) {
@@ -335,6 +335,8 @@ interface CatalogWithSidebarScreenProps {
   goBack: NavProps["goBack"];
 }
 
+const DB_CHUNK_SIZE = 1000;
+
 const CatalogWithSidebarScreen: React.FC<CatalogWithSidebarScreenProps> = ({
   mode,
   navigate,
@@ -346,10 +348,24 @@ const CatalogWithSidebarScreen: React.FC<CatalogWithSidebarScreenProps> = ({
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [showSidebar, setShowSidebar] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [hasMoreFromDb, setHasMoreFromDb] = useState(false);
+  const [dbOffset, setDbOffset] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [sortState, setSortState] = useState<SortFilterState>(DEFAULT_SORT_FILTER_STATE);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchResults, setSearchResults] = useState<CatalogGridItem[] | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+
+  const watchedRef = useRef<{ movies: Set<number>; series: Set<number> }>({
+    movies: new Set(),
+    series: new Set(),
+  });
+  const loadSeqRef = useRef(0);
+
+  const trimmedSearch = searchQuery.trim();
+  const isGlobalSearch = selectedCategory === null && trimmedSearch.length >= 2;
 
   useEffect(() => {
     const catType = isMovies ? "MOVIE" : "SERIES";
@@ -360,39 +376,146 @@ const CatalogWithSidebarScreen: React.FC<CatalogWithSidebarScreenProps> = ({
   }, [isMovies]);
 
   const loadContent = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    setLoadingMore(false);
     setError(null);
     setVisibleCount(PAGE_SIZE);
+    setDbOffset(0);
+    setHasMoreFromDb(false);
     try {
       const history = await tauriApi.getHistory().catch(() => []);
+      if (seq !== loadSeqRef.current) return;
       const watched = extractWatchedSets(history);
+      watchedRef.current = watched;
+
+      const limit = selectedCategory !== null ? undefined : DB_CHUNK_SIZE;
       if (isMovies) {
         const movies = await tauriApi.getMovies(
           undefined,
           selectedCategory ?? undefined,
-          1200,
+          limit,
           0
         );
+        if (seq !== loadSeqRef.current) return;
         setItems(movies.map((m) => movieToGridItem(m, watched.movies)));
+        const hasMore = selectedCategory === null && movies.length === DB_CHUNK_SIZE;
+        setHasMoreFromDb(hasMore);
+        setDbOffset(movies.length);
       } else {
         const series = await tauriApi.getSeries(
           undefined,
           selectedCategory ?? undefined,
-          1200,
+          limit,
           0
         );
+        if (seq !== loadSeqRef.current) return;
         setItems(series.map((s) => seriesToGridItem(s, watched.series)));
+        const hasMore = selectedCategory === null && series.length === DB_CHUNK_SIZE;
+        setHasMoreFromDb(hasMore);
+        setDbOffset(series.length);
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof Error ? err.message : "Errore nel caricamento del catalogo");
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [isMovies, selectedCategory]);
+
+  const loadMoreFromDb = useCallback(async () => {
+    if (loadingMore || !hasMoreFromDb || selectedCategory !== null) return;
+    const seq = loadSeqRef.current;
+    setLoadingMore(true);
+    try {
+      const watched = watchedRef.current;
+      if (isMovies) {
+        const movies = await tauriApi.getMovies(
+          undefined,
+          undefined,
+          DB_CHUNK_SIZE,
+          dbOffset
+        );
+        if (seq !== loadSeqRef.current) return;
+        const mapped = movies.map((m) => movieToGridItem(m, watched.movies));
+        setItems((prev) => {
+          const seen = new Set(prev.map((item) => item.id));
+          const unique = mapped.filter((item) => !seen.has(item.id));
+          return unique.length > 0 ? [...prev, ...unique] : prev;
+        });
+        setDbOffset((prev) => prev + movies.length);
+        setHasMoreFromDb(movies.length === DB_CHUNK_SIZE);
+      } else {
+        const series = await tauriApi.getSeries(
+          undefined,
+          undefined,
+          DB_CHUNK_SIZE,
+          dbOffset
+        );
+        if (seq !== loadSeqRef.current) return;
+        const mapped = series.map((s) => seriesToGridItem(s, watched.series));
+        setItems((prev) => {
+          const seen = new Set(prev.map((item) => item.id));
+          const unique = mapped.filter((item) => !seen.has(item.id));
+          return unique.length > 0 ? [...prev, ...unique] : prev;
+        });
+        setDbOffset((prev) => prev + series.length);
+        setHasMoreFromDb(series.length === DB_CHUNK_SIZE);
+      }
+    } catch (err) {
+      if (seq === loadSeqRef.current) {
+        setError(err instanceof Error ? err.message : "Errore nel caricamento del catalogo");
+      }
+    } finally {
+      if (seq === loadSeqRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  }, [loadingMore, hasMoreFromDb, selectedCategory, isMovies, dbOffset]);
 
   useEffect(() => {
     loadContent();
   }, [loadContent]);
+
+  useEffect(() => {
+    if (!isGlobalSearch) {
+      setSearchResults(null);
+      setSearchLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setSearchLoading(true);
+    setError(null);
+    setVisibleCount(PAGE_SIZE);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await tauriApi.searchGlobal(trimmedSearch);
+        if (cancelled) return;
+        const watched = watchedRef.current;
+        const mapped = isMovies
+          ? res.movies.map((m) => movieToGridItem(m, watched.movies))
+          : res.series.map((s) => seriesToGridItem(s, watched.series));
+        setSearchResults(mapped);
+      } catch (err) {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : "Errore nella ricerca");
+        }
+      } finally {
+        if (!cancelled) {
+          setSearchLoading(false);
+        }
+      }
+    }, 250);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isGlobalSearch, trimmedSearch, isMovies]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -407,15 +530,33 @@ const CatalogWithSidebarScreen: React.FC<CatalogWithSidebarScreenProps> = ({
     [categories]
   );
 
+  const activeItems = isGlobalSearch ? (searchResults ?? []) : items;
+
   const processed = useMemo(
-    () => applySortAndFilter(items, sortState, searchQuery),
-    [items, sortState, searchQuery]
+    () => applySortAndFilter(activeItems, sortState, searchQuery),
+    [activeItems, sortState, searchQuery]
   );
 
   const visibleItems = useMemo(
     () => processed.slice(0, visibleCount),
     [processed, visibleCount]
   );
+
+  const canLoadMoreFromDb = selectedCategory === null && !isGlobalSearch && hasMoreFromDb;
+  const hasMore = visibleItems.length < processed.length || canLoadMoreFromDb;
+
+  const handleLoadMore = useCallback(() => {
+    if (visibleCount < processed.length) {
+      const nextVisible = visibleCount + PAGE_SIZE;
+      setVisibleCount(nextVisible);
+      if (nextVisible >= processed.length && canLoadMoreFromDb && !loadingMore) {
+        void loadMoreFromDb();
+      }
+    } else if (canLoadMoreFromDb && !loadingMore) {
+      setVisibleCount((c) => Math.max(c, processed.length) + PAGE_SIZE);
+      void loadMoreFromDb();
+    }
+  }, [visibleCount, processed.length, canLoadMoreFromDb, loadingMore, loadMoreFromDb]);
 
   const handleItemClick = (item: CatalogGridItem) => {
     navigate({
@@ -525,12 +666,13 @@ const CatalogWithSidebarScreen: React.FC<CatalogWithSidebarScreenProps> = ({
   return (
     <CatalogShell
       title={selectedCategory || (isMovies ? "Film" : "Serie TV")}
-      subtitle={`${processed.length} titoli`}
+      subtitle={`${processed.length}${canLoadMoreFromDb ? "+" : ""} titoli`}
       icon={isMovies ? <Film size={20} /> : <Tv size={20} />}
       goBack={goBack}
       headerExtra={headerActions}
       sidebar={sidebarNode}
-      loading={loading}
+      loading={isGlobalSearch ? searchLoading : loading}
+      loadingMore={loadingMore}
       error={error}
       onRetry={loadContent}
       sortState={sortState}
@@ -545,8 +687,8 @@ const CatalogWithSidebarScreen: React.FC<CatalogWithSidebarScreenProps> = ({
       onSearchChange={setSearchQuery}
       items={visibleItems}
       totalFiltered={processed.length}
-      hasMore={visibleItems.length < processed.length}
-      onLoadMore={() => setVisibleCount((c) => c + PAGE_SIZE)}
+      hasMore={hasMore}
+      onLoadMore={handleLoadMore}
       onItemClick={handleItemClick}
     />
   );
@@ -615,6 +757,7 @@ interface CatalogShellProps {
   headerExtra?: React.ReactNode;
   sidebar?: React.ReactNode;
   loading: boolean;
+  loadingMore?: boolean;
   error: string | null;
   onRetry: () => void;
   sortState: SortFilterState;
@@ -639,6 +782,7 @@ const CatalogShell: React.FC<CatalogShellProps> = ({
   headerExtra,
   sidebar,
   loading,
+  loadingMore = false,
   error,
   onRetry,
   sortState,
@@ -658,7 +802,7 @@ const CatalogShell: React.FC<CatalogShellProps> = ({
 
   const handleScroll = () => {
     const el = scrollRef.current;
-    if (!el || !hasMore) return;
+    if (!el || !hasMore || loadingMore) return;
     if (el.scrollTop + el.clientHeight >= el.scrollHeight - 360) {
       onLoadMore();
     }
@@ -931,6 +1075,7 @@ const CatalogShell: React.FC<CatalogShellProps> = ({
                     <button
                       type="button"
                       onClick={onLoadMore}
+                      disabled={loadingMore}
                       className="glass-surface tv-focus-pill"
                       style={{
                         padding: "10px 22px",
@@ -939,10 +1084,15 @@ const CatalogShell: React.FC<CatalogShellProps> = ({
                         color: "var(--text-primary)",
                         fontSize: 13,
                         fontWeight: 600,
-                        cursor: "pointer",
+                        cursor: loadingMore ? "default" : "pointer",
+                        opacity: loadingMore ? 0.7 : 1,
                       }}
                     >
-                      Carica altri ({totalFiltered - items.length} rimanenti)
+                      {loadingMore
+                        ? "Caricamento..."
+                        : totalFiltered > items.length
+                          ? `Carica altri (${totalFiltered - items.length} rimanenti)`
+                          : "Carica altri"}
                     </button>
                   </div>
                 )}

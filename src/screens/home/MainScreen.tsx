@@ -200,6 +200,43 @@ export const MainScreen: React.FC<MainScreenProps> = ({
     loadAllData();
   }, [loadAllData]);
 
+  // Poll live Serie A scores every 60s when a live match is in the Hero
+  useEffect(() => {
+    const hasLiveMatch = (homeData?.heroItems ?? []).some(
+      (h) =>
+        h.kind === "serie_a" &&
+        h.serieAMatch &&
+        (h.serieAMatch.status === "IN_PLAY" ||
+          h.serieAMatch.status === "LIVE" ||
+          h.serieAMatch.status === "PAUSED")
+    );
+    if (!hasLiveMatch) return;
+    const id = window.setInterval(() => {
+      tauriApi
+        .getSerieAMatches()
+        .then((matches) => {
+          const byId = new Map(matches.map((m) => [m.id, m]));
+          setTabCache((prev) => {
+            const cur = prev[activeBackendTab];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [activeBackendTab]: {
+                ...cur,
+                heroItems: cur.heroItems.map((h) =>
+                  h.kind === "serie_a" && h.serieAMatch && byId.has(h.serieAMatch.id)
+                    ? { ...h, serieAMatch: byId.get(h.serieAMatch.id)! }
+                    : h
+                ),
+              },
+            };
+          });
+        })
+        .catch(() => {});
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, [homeData?.heroItems, activeBackendTab]);
+
   useEffect(() => {
     if (selectedGroupId == null) {
       setGroupItems([]);
@@ -301,7 +338,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
         );
         const remMins = Math.max(
           1,
-          Math.round((wp.duration - wp.position) / 60)
+          Math.round((wp.duration - wp.position) / 60_000)
         );
         if (wp.contentType === "MOVIE") {
           const m = movieMap.get(wp.contentId);
@@ -533,6 +570,35 @@ export const MainScreen: React.FC<MainScreenProps> = ({
     setAddToListTarget(null);
   };
 
+  const handleRandomClick = useCallback(() => {
+    const unwatchedMovies = (homeData?.recentMovies ?? [])
+      .concat(homeData?.trendingMovies ?? [])
+      .filter((m) => !watchedKeys.has(`MOVIE_${m.id}`));
+    const unwatchedSeries = (homeData?.recentSeries ?? [])
+      .concat(homeData?.trendingSeries ?? [])
+      .filter((s) => !watchedKeys.has(`SERIES_${s.id}`));
+    const pool: Array<{ contentType: "MOVIE" | "SERIES"; id: number; tmdbId?: number | null }> = [
+      ...unwatchedMovies.map((m) => ({
+        contentType: "MOVIE" as const,
+        id: m.id,
+        tmdbId: m.tmdbId,
+      })),
+      ...unwatchedSeries.map((s) => ({
+        contentType: "SERIES" as const,
+        id: s.id,
+        tmdbId: s.tmdbId,
+      })),
+    ];
+    if (pool.length === 0) return;
+    const pick = pool[Math.floor(Math.random() * pool.length)];
+    nav.navigate({
+      name: "details",
+      contentType: pick.contentType,
+      contentId: pick.id,
+      tmdbId: pick.tmdbId,
+    });
+  }, [homeData, watchedKeys, nav]);
+
   // Filtered favorites
   const filteredFavorites = useMemo(() => {
     if (favFilter === "ALL") return favorites;
@@ -583,6 +649,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
             setHeroSlideIndex(0);
             setSelectedTab(tab);
           }}
+          onRandomClick={handleRandomClick}
           nav={nav}
         />
 
@@ -616,6 +683,30 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                   items={continueWatchingItems}
                   onItemClick={handleContinueClick}
                 />
+
+                {top10Movies.length > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "home-top10-movies",
+                      title: "Top 10 Film",
+                      items: top10Movies,
+                      isRanked: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                  />
+                )}
+
+                {top10Series.length > 0 && (
+                  <TvCarouselRow
+                    row={{
+                      id: "home-top10-series",
+                      title: "Top 10 Serie TV",
+                      items: top10Series,
+                      isRanked: true,
+                    }}
+                    onItemClick={handleCarouselItemClick}
+                  />
+                )}
 
                 {(homeData?.recentMovies?.length ?? 0) > 0 && (
                   <TvCarouselRow
@@ -732,6 +823,11 @@ export const MainScreen: React.FC<MainScreenProps> = ({
             {/* TAB: MOVIES */}
             {selectedTab === "MOVIES" && (
               <div>
+                <ContinueWatchingCarousel
+                  items={continueWatchingItems.filter((i) => !i.isSeries)}
+                  onItemClick={handleContinueClick}
+                />
+
                 {top10Movies.length > 0 && (
                   <TvCarouselRow
                     row={{
@@ -800,6 +896,11 @@ export const MainScreen: React.FC<MainScreenProps> = ({
             {/* TAB: SERIES */}
             {selectedTab === "SERIES" && (
               <div>
+                <ContinueWatchingCarousel
+                  items={continueWatchingItems.filter((i) => i.isSeries)}
+                  onItemClick={handleContinueClick}
+                />
+
                 {top10Series.length > 0 && (
                   <TvCarouselRow
                     row={{
@@ -974,7 +1075,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                             posterUrl: fav.posterUrl,
                             isFavorite: true,
                           }}
-                          onClick={() => {
+                          onClick={async () => {
                             if (
                               fav.contentType === "MOVIE" ||
                               fav.contentType === "SERIES"
@@ -985,7 +1086,27 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                                 contentId: fav.contentId,
                               });
                             } else {
-                              nav.navigate({ name: "live" });
+                              const match =
+                                homeData?.favoriteChannels.find(
+                                  (c) => c.id === fav.contentId
+                                ) ??
+                                (
+                                  await tauriApi
+                                    .getChannels(undefined, undefined, 2000, 0)
+                                    .catch(() => [])
+                                ).find((c) => c.id === fav.contentId);
+                              if (match) {
+                                nav.navigate({
+                                  name: "player",
+                                  contentType: "CHANNEL",
+                                  contentId: match.id,
+                                  streamUrl: match.streamUrl,
+                                  title: match.name,
+                                  logoUrl: match.logoUrl,
+                                });
+                              } else {
+                                nav.navigate({ name: "live" });
+                              }
                             }
                           }}
                         />
@@ -1322,30 +1443,53 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                   </div>
 
                   {history.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await tauriApi.clearHistory();
-                        setHistory([]);
-                      }}
-                      style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: 8,
-                        padding: "9px 16px",
-                        borderRadius: 9999,
-                        border: "1px solid rgba(255, 107, 94, 0.45)",
-                        background: "rgba(255, 107, 94, 0.14)",
-                        color: "var(--error)",
-                        fontFamily: "var(--font-body)",
-                        fontSize: 13,
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      <Trash2 size={14} />
-                      <span>Cancella tutto</span>
-                    </button>
+                    <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <button
+                        type="button"
+                        onClick={() => nav.navigate({ name: "history" })}
+                        className="tv-focus-pill"
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 8,
+                          padding: "9px 16px",
+                          borderRadius: 9999,
+                          border: "1px solid var(--surface-border-strong)",
+                          background: "var(--glass-fill)",
+                          color: "var(--text-primary)",
+                          fontFamily: "var(--font-body)",
+                          fontSize: 13,
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        Gestisci cronologia
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await tauriApi.clearHistory();
+                          setHistory([]);
+                        }}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: 8,
+                          padding: "9px 16px",
+                          borderRadius: 9999,
+                          border: "1px solid rgba(255, 107, 94, 0.45)",
+                          background: "rgba(255, 107, 94, 0.14)",
+                          color: "var(--error)",
+                          fontFamily: "var(--font-body)",
+                          fontSize: 13,
+                          fontWeight: 600,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <Trash2 size={14} />
+                        <span>Cancella tutto</span>
+                      </button>
+                    </div>
                   )}
                 </div>
 
