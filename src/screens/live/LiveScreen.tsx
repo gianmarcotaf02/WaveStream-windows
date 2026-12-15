@@ -1,12 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft,
+  ArrowUpDown,
   CalendarRange,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Columns3,
+  GripVertical,
   Heart,
   LayoutGrid,
   Radio,
+  RotateCcw,
   Search,
   Tv,
   X,
@@ -21,6 +27,67 @@ const ALL_CATEGORY = "Tutti i canali";
 const RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const ALL_CHANNELS_PAGE_SIZE = 400;
 const FAV_CAT_STORAGE_KEY = "wavestream_fav_live_categories";
+const CAT_SORT_STORAGE_KEY = "wavestream_live_cat_sort_mode";
+const CAT_ORDER_STORAGE_KEY = "wavestream_live_cat_custom_order";
+
+type CategorySortMode = "default" | "alpha_asc" | "alpha_desc" | "count_desc" | "custom";
+
+function loadCategorySortMode(): CategorySortMode {
+  try {
+    const raw = localStorage.getItem(CAT_SORT_STORAGE_KEY);
+    if (
+      raw === "default" ||
+      raw === "alpha_asc" ||
+      raw === "alpha_desc" ||
+      raw === "count_desc" ||
+      raw === "custom"
+    ) {
+      return raw;
+    }
+    return "default";
+  } catch {
+    return "default";
+  }
+}
+
+function saveCategorySortMode(mode: CategorySortMode) {
+  try {
+    localStorage.setItem(CAT_SORT_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadCustomCategoryOrder(): string[] {
+  try {
+    const raw = localStorage.getItem(CAT_ORDER_STORAGE_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveCustomCategoryOrder(order: string[]) {
+  try {
+    localStorage.setItem(CAT_ORDER_STORAGE_KEY, JSON.stringify(order));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function stripLeadingSymbols(name: string): string {
+  return name.replace(/^[^\p{L}\p{N}]+/u, "").trim() || name;
+}
+
+const CATEGORY_SORT_LABELS: Record<CategorySortMode, string> = {
+  default: "Ordine: Playlist",
+  alpha_asc: "Ordine: A-Z",
+  alpha_desc: "Ordine: Z-A",
+  count_desc: "Ordine: Canali",
+  custom: "Ordine: Custom",
+};
 
 interface LiveReturnState {
   category: string;
@@ -73,24 +140,39 @@ function formatHm(ms: number): string {
   });
 }
 
-export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
+export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }> = ({
+  navigate,
+  goBack,
+  initialCategory,
+}) => {
   const initialReturnRef = useRef<LiveReturnState | null>(lastLiveReturnState);
   const pendingFocusChannelIdRef = useRef<number | null>(
     lastLiveReturnState?.channelId ?? null
   );
   const [categories, setCategories] = useState<Category[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>(
-    () => initialReturnRef.current?.category ?? ALL_CATEGORY
+    () => initialReturnRef.current?.category ?? initialCategory ?? ALL_CATEGORY
   );
   const [channels, setChannels] = useState<Channel[]>([]);
   const [recentChannelIds, setRecentChannelIds] = useState<number[]>([]);
   const [favoriteCategories, setFavoriteCategories] = useState<Set<string>>(() =>
     loadStoredFavoriteCategories()
   );
+  const [favoriteChannelIds, setFavoriteChannelIds] = useState<Set<number>>(new Set());
   const [currentPrograms, setCurrentPrograms] = useState<Record<number, EpgProgram | null>>({});
   const [searchQuery, setSearchQuery] = useState<string>(
     () => initialReturnRef.current?.searchQuery ?? ""
   );
+  const [categorySearch, setCategorySearch] = useState<string>("");
+  const [categorySortMode, setCategorySortMode] = useState<CategorySortMode>(() =>
+    loadCategorySortMode()
+  );
+  const [customCategoryOrder, setCustomCategoryOrder] = useState<string[]>(() =>
+    loadCustomCategoryOrder()
+  );
+  const [isReorderingCategories, setIsReorderingCategories] = useState<boolean>(false);
+  const [draggedCatName, setDraggedCatName] = useState<string | null>(null);
+  const [dragOverCatName, setDragOverCatName] = useState<string | null>(null);
   const [debouncedSearch, setDebouncedSearch] = useState<string>(
     () => initialReturnRef.current?.searchQuery ?? ""
   );
@@ -134,15 +216,21 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
       tauriApi.getCategories("LIVE_TV"),
       tauriApi.getHistory().catch(() => []),
       tauriApi.getPrefs().catch(() => null),
-      tauriApi.getFavoriteCategories("LIVE_TV").catch(() => []),
+      tauriApi.getFavoriteCategories("LIVE_TV").catch(() => null),
+      tauriApi.getFavorites().catch(() => []),
     ])
-      .then(([cats, history, prefs, dbFavCats]) => {
+      .then(([cats, history, prefs, dbFavCats, favs]) => {
         if (cancelled) return;
-        if (dbFavCats.length > 0) {
+        if (dbFavCats !== null) {
           const next = new Set(dbFavCats.map((c) => c.categoryName));
           setFavoriteCategories(next);
           saveStoredFavoriteCategories(next);
         }
+        setFavoriteChannelIds(
+          new Set(
+            favs.filter((f) => f.contentType === "CHANNEL").map((f) => f.contentId)
+          )
+        );
         setCategories(cats.filter((c) => !c.isHidden));
 
         const cutoff = Date.now() - RECENT_WINDOW_MS;
@@ -323,16 +411,180 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
     []
   );
 
-  // Ordered sidebar categories: "Visti di recente", "Tutti i canali", favorite categories first, then rest
+  const handleToggleFavoriteChannel = useCallback(
+    async (e: React.MouseEvent, ch: Channel) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        const isFavNow = await tauriApi.toggleFavorite(
+          "CHANNEL",
+          ch.id,
+          ch.name,
+          ch.logoUrl,
+          ch.category
+        );
+        setFavoriteChannelIds((prev) => {
+          const next = new Set(prev);
+          if (isFavNow) {
+            next.add(ch.id);
+          } else {
+            next.delete(ch.id);
+          }
+          return next;
+        });
+        setToastMsg(
+          isFavNow
+            ? `"${ch.name}" aggiunto ai preferiti`
+            : `"${ch.name}" rimosso dai preferiti`
+        );
+      } catch (err) {
+        console.error("toggleFavorite channel error:", err);
+      }
+    },
+    []
+  );
+
+  // Ordered sidebar categories: respects sort mode (playlist, A-Z, Z-A, count, custom) and search filter
   const sidebarItems = useMemo(() => {
-    const sortedCats = [...categories].sort((a, b) => {
-      const aFav = favoriteCategories.has(a.name) ? 0 : 1;
-      const bFav = favoriteCategories.has(b.name) ? 0 : 1;
-      if (aFav !== bFav) return aFav - bFav;
-      return a.displayOrder - b.displayOrder;
-    });
-    return sortedCats;
-  }, [categories, favoriteCategories]);
+    const sortedCats = [...categories];
+    if (categorySortMode === "custom" && customCategoryOrder.length > 0) {
+      const indexMap = new Map<string, number>();
+      customCategoryOrder.forEach((name, idx) => indexMap.set(name, idx));
+      sortedCats.sort((a, b) => {
+        const ai = indexMap.get(a.name);
+        const bi = indexMap.get(b.name);
+        if (ai !== undefined && bi !== undefined) return ai - bi;
+        if (ai !== undefined) return -1;
+        if (bi !== undefined) return 1;
+        return a.displayOrder - b.displayOrder;
+      });
+    } else {
+      sortedCats.sort((a, b) => {
+        const aFav = favoriteCategories.has(a.name) ? 0 : 1;
+        const bFav = favoriteCategories.has(b.name) ? 0 : 1;
+        if (aFav !== bFav) return aFav - bFav;
+        switch (categorySortMode) {
+          case "alpha_asc":
+            return stripLeadingSymbols(a.name).localeCompare(
+              stripLeadingSymbols(b.name),
+              "it",
+              { sensitivity: "base" }
+            );
+          case "alpha_desc":
+            return stripLeadingSymbols(b.name).localeCompare(
+              stripLeadingSymbols(a.name),
+              "it",
+              { sensitivity: "base" }
+            );
+          case "count_desc":
+            return b.itemCount - a.itemCount || a.displayOrder - b.displayOrder;
+          default:
+            return a.displayOrder - b.displayOrder;
+        }
+      });
+    }
+    if (isReorderingCategories) return sortedCats;
+    const q = categorySearch.trim().toLowerCase();
+    if (!q) return sortedCats;
+    return sortedCats.filter((c) => c.name.toLowerCase().includes(q));
+  }, [
+    categories,
+    favoriteCategories,
+    categorySearch,
+    categorySortMode,
+    customCategoryOrder,
+    isReorderingCategories,
+  ]);
+
+  const cycleSortMode = useCallback(() => {
+    const order: CategorySortMode[] =
+      customCategoryOrder.length > 0
+        ? ["default", "alpha_asc", "alpha_desc", "count_desc", "custom"]
+        : ["default", "alpha_asc", "alpha_desc", "count_desc"];
+    const next = order[(order.indexOf(categorySortMode) + 1) % order.length];
+    setCategorySortMode(next);
+    saveCategorySortMode(next);
+  }, [categorySortMode, customCategoryOrder.length]);
+
+  const buildCompleteOrder = useCallback(
+    (baseOrder: string[]) => {
+      const existingSet = new Set(baseOrder);
+      const missing = sidebarItems
+        .map((c) => c.name)
+        .filter((name) => !existingSet.has(name));
+      return [...baseOrder, ...missing];
+    },
+    [sidebarItems]
+  );
+
+  const startReordering = useCallback(() => {
+    setCategorySearch("");
+    const currentNames = sidebarItems.map((c) => c.name);
+    const merged =
+      customCategoryOrder.length > 0
+        ? buildCompleteOrder(
+            customCategoryOrder.filter((name) => categories.some((c) => c.name === name))
+          )
+        : currentNames;
+    setCustomCategoryOrder(merged);
+    saveCustomCategoryOrder(merged);
+    setCategorySortMode("custom");
+    saveCategorySortMode("custom");
+    setIsReorderingCategories(true);
+  }, [buildCompleteOrder, categories, customCategoryOrder, sidebarItems]);
+
+  const finishReordering = useCallback(() => {
+    saveCustomCategoryOrder(customCategoryOrder);
+    saveCategorySortMode("custom");
+    setIsReorderingCategories(false);
+    setDraggedCatName(null);
+    setDragOverCatName(null);
+    setToastMsg("Ordine categorie salvato");
+  }, [customCategoryOrder]);
+
+  const resetCategoryOrder = useCallback(() => {
+    setCustomCategoryOrder([]);
+    saveCustomCategoryOrder([]);
+    setCategorySortMode("default");
+    saveCategorySortMode("default");
+    setIsReorderingCategories(false);
+    setDraggedCatName(null);
+    setDragOverCatName(null);
+    setToastMsg("Ordine categorie ripristinato");
+  }, []);
+
+  const moveCategory = useCallback(
+    (fromName: string, toName: string) => {
+      if (fromName === toName) return;
+      setCustomCategoryOrder((prev) => {
+        const list = prev.length > 0 ? [...prev] : sidebarItems.map((c) => c.name);
+        const fromIdx = list.indexOf(fromName);
+        const toIdx = list.indexOf(toName);
+        if (fromIdx === -1 || toIdx === -1) return prev;
+        const [moved] = list.splice(fromIdx, 1);
+        list.splice(toIdx, 0, moved);
+        saveCustomCategoryOrder(list);
+        return list;
+      });
+    },
+    [sidebarItems]
+  );
+
+  const nudgeCategory = useCallback(
+    (catName: string, delta: -1 | 1) => {
+      setCustomCategoryOrder((prev) => {
+        const list = prev.length > 0 ? [...prev] : sidebarItems.map((c) => c.name);
+        const idx = list.indexOf(catName);
+        const nextIdx = idx + delta;
+        if (idx === -1 || nextIdx < 0 || nextIdx >= list.length) return prev;
+        const [moved] = list.splice(idx, 1);
+        list.splice(nextIdx, 0, moved);
+        saveCustomCategoryOrder(list);
+        return list;
+      });
+    },
+    [sidebarItems]
+  );
 
   const totalChannelCount = useMemo(
     () => categories.reduce((sum, c) => sum + c.itemCount, 0),
@@ -531,6 +783,179 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
           </div>
         </div>
 
+        {/* Category search bar */}
+        <div style={{ padding: "0 6px" }}>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: 8,
+              padding: "7px 10px",
+              borderRadius: 11,
+              background: "rgba(255, 255, 255, 0.05)",
+              border: "1px solid var(--surface-border)",
+            }}
+          >
+            <Search size={14} style={{ color: "var(--text-tertiary)", flexShrink: 0 }} />
+            <input
+              type="text"
+              value={categorySearch}
+              onChange={(e) => setCategorySearch(e.target.value)}
+              placeholder="Cerca categoria..."
+              aria-label="Cerca categoria"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                background: "transparent",
+                border: "none",
+                outline: "none",
+                color: "var(--text-primary)",
+                fontSize: 12.5,
+              }}
+            />
+            {categorySearch && (
+              <button
+                type="button"
+                onClick={() => setCategorySearch("")}
+                aria-label="Pulisci ricerca categoria"
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "var(--text-tertiary)",
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  padding: 0,
+                  flexShrink: 0,
+                }}
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Category sort & custom reorder controls */}
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: 6,
+            padding: "0 6px",
+          }}
+        >
+          {!isReorderingCategories ? (
+            <>
+              <button
+                type="button"
+                onClick={cycleSortMode}
+                className="tv-focus-sidebar"
+                title="Cambia ordinamento categorie"
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  padding: "6px 9px",
+                  borderRadius: 9,
+                  border: "1px solid var(--surface-border)",
+                  background: "rgba(255, 255, 255, 0.04)",
+                  color: "var(--text-secondary)",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 6,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                <ArrowUpDown size={13} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                <span
+                  style={{
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {CATEGORY_SORT_LABELS[categorySortMode]}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={startReordering}
+                className="tv-focus-sidebar"
+                title="Modifica e trascina ordine categorie"
+                style={{
+                  padding: "6px 9px",
+                  borderRadius: 9,
+                  border: "1px solid var(--surface-border)",
+                  background: "rgba(255, 255, 255, 0.04)",
+                  color: "var(--text-primary)",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                <GripVertical size={13} style={{ color: "var(--accent)" }} />
+                Ordina
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={finishReordering}
+                className="tv-focus-sidebar"
+                style={{
+                  flex: 1,
+                  padding: "6px 10px",
+                  borderRadius: 9,
+                  border: "1px solid rgba(var(--accent-rgb), 0.75)",
+                  background: "rgba(var(--accent-rgb), 0.24)",
+                  color: "var(--text-primary)",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 6,
+                  fontSize: 12,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                <Check size={13} />
+                Fatto
+              </button>
+              <button
+                type="button"
+                onClick={resetCategoryOrder}
+                className="tv-focus-sidebar"
+                title="Ripristina ordine originale"
+                style={{
+                  padding: "6px 9px",
+                  borderRadius: 9,
+                  border: "1px solid var(--surface-border)",
+                  background: "rgba(255, 255, 255, 0.04)",
+                  color: "var(--text-secondary)",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 5,
+                  fontSize: 11.5,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  flexShrink: 0,
+                }}
+              >
+                <RotateCcw size={12} />
+                Ripristina
+              </button>
+            </>
+          )}
+        </div>
+
         {/* Fixed special categories */}
         <div style={{ display: "flex", flexDirection: "column", gap: 4, padding: "2px 6px" }}>
           <button
@@ -630,9 +1055,126 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
             padding: "4px 6px",
           }}
         >
-          {sidebarItems.map((cat) => {
+          {sidebarItems.map((cat, idx) => {
             const isSelected = selectedCategory === cat.name;
             const isFav = favoriteCategories.has(cat.name);
+            if (isReorderingCategories) {
+              const isDragging = draggedCatName === cat.name;
+              const isDragOver = dragOverCatName === cat.name && draggedCatName !== cat.name;
+              return (
+                <div
+                  key={cat.id}
+                  draggable
+                  onDragStart={(e) => {
+                    setDraggedCatName(cat.name);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", cat.name);
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverCatName !== cat.name) {
+                      setDragOverCatName(cat.name);
+                    }
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const from = draggedCatName || e.dataTransfer.getData("text/plain");
+                    if (from) {
+                      moveCategory(from, cat.name);
+                    }
+                    setDraggedCatName(null);
+                    setDragOverCatName(null);
+                  }}
+                  onDragEnd={() => {
+                    setDraggedCatName(null);
+                    setDragOverCatName(null);
+                  }}
+                  style={{
+                    width: "100%",
+                    padding: "7px 8px",
+                    borderRadius: 11,
+                    border: isDragOver
+                      ? "1px solid var(--accent)"
+                      : "1px solid rgba(255, 255, 255, 0.08)",
+                    background: isDragOver
+                      ? "rgba(var(--accent-rgb), 0.22)"
+                      : "rgba(255, 255, 255, 0.04)",
+                    opacity: isDragging ? 0.45 : 1,
+                    color: "var(--text-primary)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 6,
+                    fontSize: 12.5,
+                    fontWeight: 500,
+                    cursor: "grab",
+                  }}
+                >
+                  <GripVertical
+                    size={14}
+                    style={{ color: "var(--accent)", flexShrink: 0 }}
+                  />
+                  <span
+                    style={{
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                      flex: 1,
+                    }}
+                  >
+                    {cat.name}
+                  </span>
+                  <span style={{ display: "inline-flex", gap: 2, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      onClick={() => nudgeCategory(cat.name, -1)}
+                      disabled={idx === 0}
+                      aria-label={`Sposta su ${cat.name}`}
+                      style={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: 6,
+                        border: "1px solid var(--surface-border)",
+                        background: "rgba(255, 255, 255, 0.05)",
+                        color: "var(--text-primary)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: idx === 0 ? "not-allowed" : "pointer",
+                        opacity: idx === 0 ? 0.35 : 1,
+                        padding: 0,
+                      }}
+                    >
+                      <ChevronUp size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => nudgeCategory(cat.name, 1)}
+                      disabled={idx === sidebarItems.length - 1}
+                      aria-label={`Sposta giu ${cat.name}`}
+                      style={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: 6,
+                        border: "1px solid var(--surface-border)",
+                        background: "rgba(255, 255, 255, 0.05)",
+                        color: "var(--text-primary)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor:
+                          idx === sidebarItems.length - 1 ? "not-allowed" : "pointer",
+                        opacity: idx === sidebarItems.length - 1 ? 0.35 : 1,
+                        padding: 0,
+                      }}
+                    >
+                      <ChevronDown size={13} />
+                    </button>
+                  </span>
+                </div>
+              );
+            }
             return (
               <button
                 key={cat.id}
@@ -696,6 +1238,18 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
               </button>
             );
           })}
+          {sidebarItems.length === 0 && categorySearch.trim().length > 0 && (
+            <div
+              style={{
+                padding: "14px 10px",
+                textAlign: "center",
+                fontSize: 12,
+                color: "var(--text-tertiary)",
+              }}
+            >
+              Nessuna categoria trovata
+            </div>
+          )}
         </div>
       </aside>
 
@@ -939,11 +1493,13 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
             style={{
               flex: 1,
               overflowY: "auto",
+              overflowX: "hidden",
               display: "grid",
               gridTemplateColumns: "repeat(auto-fill, minmax(240px, 1fr))",
               gap: 14,
               alignContent: "start",
-              paddingBottom: 24,
+              padding: "8px 10px 24px 10px",
+              margin: "-8px -10px 0 -10px",
             }}
           >
             {filteredChannels.map((ch) => {
@@ -965,6 +1521,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
                   data-live-channel-id={ch.id}
                   className="perf-channel-card"
                   onClick={() => openChannel(ch, prog)}
+                  onContextMenu={(e) => handleToggleFavoriteChannel(e, ch)}
                   style={{
                     padding: 14,
                     borderRadius: 16,
@@ -1009,15 +1566,32 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div
                         style={{
-                          fontSize: 14,
-                          fontWeight: 700,
-                          color: "var(--text-primary)",
-                          whiteSpace: "nowrap",
-                          overflow: "hidden",
-                          textOverflow: "ellipsis",
+                          display: "flex",
+                          alignItems: "center",
+                          gap: 6,
                         }}
                       >
-                        {ch.name}
+                        <div
+                          style={{
+                            fontSize: 14,
+                            fontWeight: 700,
+                            color: "var(--text-primary)",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            flex: 1,
+                            minWidth: 0,
+                          }}
+                        >
+                          {ch.name}
+                        </div>
+                        {favoriteChannelIds.has(ch.id) && (
+                          <Heart
+                            size={13}
+                            fill="var(--accent)"
+                            style={{ color: "var(--accent)", flexShrink: 0 }}
+                          />
+                        )}
                       </div>
                       {ch.category && (
                         <div

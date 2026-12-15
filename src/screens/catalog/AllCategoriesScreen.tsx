@@ -93,7 +93,7 @@ export const AllCategoriesScreen: React.FC<AllCategoriesScreenProps> = ({
 
   const handleToggleFavorite = async (cat: CategoryEntry) => {
     if (cat.isViewAll) return;
-    const catTypeKey = isMovies ? "movies" : "series";
+    const catTypeKey = isMovies ? "MOVIE" : "SERIES";
     setFavoriteNames((prev) => {
       const next = new Set(prev);
       if (next.has(cat.name)) {

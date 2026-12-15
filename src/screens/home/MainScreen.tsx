@@ -7,6 +7,7 @@ import {
   Heart,
   Plus,
   Trash2,
+  Tv,
 } from "lucide-react";
 import {
   Category,
@@ -14,6 +15,7 @@ import {
   ContentType,
   CustomGroup,
   Favorite,
+  FavoriteCategory,
   GroupItem,
   Movie,
   Profile,
@@ -44,6 +46,13 @@ import { SerieAMatchCenterDialog } from "./SerieAMatchCenterDialog";
 export interface MainScreenProps {
   nav: NavProps;
   initialTab?: MainTab;
+}
+
+function normalizeFavCatType(t: string): "LIVE_TV" | "MOVIE" | "SERIES" {
+  const u = t.trim().toUpperCase();
+  if (u === "LIVE_TV" || u === "LIVE" || u === "CHANNEL") return "LIVE_TV";
+  if (u === "MOVIE" || u === "MOVIES") return "MOVIE";
+  return "SERIES";
 }
 
 function tmdbPoster(path: string | null | undefined): string | null {
@@ -124,13 +133,14 @@ export const MainScreen: React.FC<MainScreenProps> = ({
   const [profile, setProfile] = useState<Profile | null>(null);
   const [tabCache, setTabCache] = useState<Partial<Record<"HOME" | "MOVIES" | "SERIES", TabDataResponse>>>({});
   const [favorites, setFavorites] = useState<Favorite[]>([]);
+  const [favoriteCategories, setFavoriteCategories] = useState<FavoriteCategory[]>([]);
   const [history, setHistory] = useState<WatchProgress[]>([]);
   const [groups, setGroups] = useState<CustomGroup[]>([]);
   const [selectedGroupId, setSelectedGroupId] = useState<number | null>(null);
   const [groupItems, setGroupItems] = useState<GroupItem[]>([]);
 
   // Favorites sub-filter
-  const [favFilter, setFavFilter] = useState<"ALL" | ContentType>("ALL");
+  const [favFilter, setFavFilter] = useState<"ALL" | ContentType | "CATEGORY">("ALL");
 
   // Lists CRUD dialogs
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
@@ -170,6 +180,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
         profiles,
         tabResp,
         favs,
+        favCats,
         hist,
         customGroups,
       ] = await Promise.all([
@@ -177,6 +188,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
         tauriApi.getProfiles(),
         tauriApi.getTabData(activeBackendTab, false),
         tauriApi.getFavorites(),
+        tauriApi.getFavoriteCategories().catch(() => [] as FavoriteCategory[]),
         tauriApi.getHistory(),
         tauriApi.getCustomGroups(),
       ]);
@@ -190,6 +202,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
       setProfile(activeProf);
       setTabCache((prev) => ({ ...prev, [activeBackendTab]: tabResp }));
       setFavorites(favs);
+      setFavoriteCategories(favCats);
       setHistory(hist);
       setGroups(customGroups);
 
@@ -608,9 +621,40 @@ export const MainScreen: React.FC<MainScreenProps> = ({
 
   // Filtered favorites
   const filteredFavorites = useMemo(() => {
+    if (favFilter === "CATEGORY") return [];
     if (favFilter === "ALL") return favorites;
     return favorites.filter((f) => f.contentType === favFilter);
   }, [favorites, favFilter]);
+
+  const filteredFavoriteCategories = useMemo(() => {
+    if (favFilter === "ALL" || favFilter === "CATEGORY") return favoriteCategories;
+    if (favFilter === "CHANNEL") {
+      return favoriteCategories.filter((c) => normalizeFavCatType(c.categoryType) === "LIVE_TV");
+    }
+    if (favFilter === "MOVIE") {
+      return favoriteCategories.filter((c) => normalizeFavCatType(c.categoryType) === "MOVIE");
+    }
+    if (favFilter === "SERIES") {
+      return favoriteCategories.filter((c) => normalizeFavCatType(c.categoryType) === "SERIES");
+    }
+    return [];
+  }, [favoriteCategories, favFilter]);
+
+  useEffect(() => {
+    if (selectedTab !== "FAVORITES") return;
+    let cancelled = false;
+    Promise.all([
+      tauriApi.getFavorites().catch(() => [] as Favorite[]),
+      tauriApi.getFavoriteCategories().catch(() => [] as FavoriteCategory[]),
+    ]).then(([favs, favCats]) => {
+      if (cancelled) return;
+      setFavorites(favs);
+      setFavoriteCategories(favCats);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTab]);
 
   return (
     <div
@@ -944,17 +988,18 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                         color: "var(--text-secondary)",
                       }}
                     >
-                      {filteredFavorites.length} elementi salvati
+                      {filteredFavorites.length + filteredFavoriteCategories.length} elementi salvati
                     </p>
                   </div>
 
-                  <div style={{ display: "flex", gap: 8 }}>
+                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                     {(
                       [
                         { id: "ALL", label: "Tutti" },
                         { id: "MOVIE", label: "Film" },
                         { id: "SERIES", label: "Serie TV" },
                         { id: "CHANNEL", label: "Canali" },
+                        { id: "CATEGORY", label: "Categorie" },
                       ] as const
                     ).map((f) => {
                       const active = favFilter === f.id;
@@ -988,7 +1033,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                   </div>
                 </div>
 
-                {filteredFavorites.length === 0 ? (
+                {filteredFavorites.length === 0 && filteredFavoriteCategories.length === 0 ? (
                   <GlassSurface
                     style={{
                       padding: 40,
@@ -1001,14 +1046,163 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                     Nessun preferito in questa sezione.
                   </GlassSurface>
                 ) : (
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns:
-                        "repeat(auto-fill, minmax(145px, 1fr))",
-                      gap: 18,
-                    }}
-                  >
+                  <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
+                    {filteredFavoriteCategories.length > 0 && (
+                      <div>
+                        <h2
+                          style={{
+                            margin: "0 0 14px",
+                            fontFamily: "var(--font-display)",
+                            fontSize: 18,
+                            fontWeight: 700,
+                            color: "var(--text-primary)",
+                          }}
+                        >
+                          Categorie preferite
+                        </h2>
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns:
+                              "repeat(auto-fill, minmax(230px, 1fr))",
+                            gap: 14,
+                          }}
+                        >
+                          {filteredFavoriteCategories.map((fc) => {
+                            const normType = normalizeFavCatType(fc.categoryType);
+                            const typeLabel =
+                              normType === "LIVE_TV"
+                                ? "Live TV"
+                                : normType === "MOVIE"
+                                  ? "Film"
+                                  : "Serie TV";
+                            return (
+                              <div key={fc.id} style={{ position: "relative" }}>
+                                <button
+                                  type="button"
+                                  className="glass-card tv-focus-pill"
+                                  onClick={() => {
+                                    if (normType === "LIVE_TV") {
+                                      nav.navigate({
+                                        name: "live",
+                                        initialCategory: fc.categoryName,
+                                      });
+                                    } else {
+                                      nav.navigate({
+                                        name: "category",
+                                        categoryType:
+                                          normType === "MOVIE"
+                                            ? "movie"
+                                            : "series",
+                                        categoryName: fc.categoryName,
+                                        title: fc.categoryName,
+                                      });
+                                    }
+                                  }}
+                                  style={{
+                                    width: "100%",
+                                    padding: "16px 42px 16px 16px",
+                                    borderRadius: 14,
+                                    display: "flex",
+                                    alignItems: "center",
+                                    gap: 12,
+                                    textAlign: "left",
+                                  }}
+                                >
+                                  <div
+                                    style={{
+                                      width: 38,
+                                      height: 38,
+                                      borderRadius: 10,
+                                      background: "rgba(var(--accent-rgb), 0.18)",
+                                      border: "1px solid rgba(var(--accent-rgb), 0.35)",
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "center",
+                                      color: "var(--accent)",
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {normType === "LIVE_TV" ? (
+                                      <Tv size={18} />
+                                    ) : (
+                                      <Film size={18} />
+                                    )}
+                                  </div>
+                                  <div style={{ minWidth: 0, flex: 1 }}>
+                                    <div
+                                      style={{
+                                        fontSize: 14,
+                                        fontWeight: 600,
+                                        color: "var(--text-primary)",
+                                        whiteSpace: "nowrap",
+                                        overflow: "hidden",
+                                        textOverflow: "ellipsis",
+                                      }}
+                                    >
+                                      {fc.categoryName}
+                                    </div>
+                                    <div
+                                      style={{
+                                        fontSize: 11.5,
+                                        color: "var(--text-secondary)",
+                                        marginTop: 2,
+                                      }}
+                                    >
+                                      {typeLabel}
+                                    </div>
+                                  </div>
+                                </button>
+                                <button
+                                  type="button"
+                                  title="Rimuovi categoria dai preferiti"
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    await tauriApi.toggleCategoryFavorite(
+                                      fc.categoryType,
+                                      fc.categoryName
+                                    );
+                                    const nextCats = await tauriApi
+                                      .getFavoriteCategories()
+                                      .catch(() => []);
+                                    setFavoriteCategories(nextCats);
+                                  }}
+                                  style={{
+                                    position: "absolute",
+                                    top: "50%",
+                                    right: 10,
+                                    transform: "translateY(-50%)",
+                                    width: 28,
+                                    height: 28,
+                                    borderRadius: "50%",
+                                    border: "none",
+                                    background: "rgba(4, 7, 12, 0.72)",
+                                    color: "var(--accent)",
+                                    display: "flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    cursor: "pointer",
+                                    zIndex: 5,
+                                  }}
+                                >
+                                  <Heart size={14} fill="var(--accent)" />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {filteredFavorites.length > 0 && (
+                      <div
+                        style={{
+                          display: "grid",
+                          gridTemplateColumns:
+                            "repeat(auto-fill, minmax(145px, 1fr))",
+                          gap: 18,
+                        }}
+                      >
                     {filteredFavorites.map((fav) => (
                       <div key={fav.id} style={{ position: "relative" }}>
                         <TvContentCard
@@ -1031,15 +1225,21 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                                 contentId: fav.contentId,
                               });
                             } else {
-                              const match =
-                                homeData?.favoriteChannels.find(
-                                  (c) => c.id === fav.contentId
-                                ) ??
-                                (
-                                  await tauriApi
-                                    .getChannels(undefined, undefined, 2000, 0)
-                                    .catch(() => [])
-                                ).find((c) => c.id === fav.contentId);
+                              let match = homeData?.favoriteChannels.find(
+                                (c) => c.id === fav.contentId
+                              );
+                              if (!match && fav.category) {
+                                const catList = await tauriApi
+                                  .getChannels(undefined, fav.category, undefined, 0)
+                                  .catch(() => []);
+                                match = catList.find((c) => c.id === fav.contentId);
+                              }
+                              if (!match) {
+                                const res = await tauriApi
+                                  .searchGlobal(fav.title)
+                                  .catch(() => null);
+                                match = res?.channels.find((c) => c.id === fav.contentId);
+                              }
                               if (match) {
                                 nav.navigate({
                                   name: "player",
@@ -1089,6 +1289,8 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                         </button>
                       </div>
                     ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

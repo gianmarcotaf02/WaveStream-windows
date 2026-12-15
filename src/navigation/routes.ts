@@ -21,7 +21,7 @@ export type Route =
   | { name: "category"; categoryType: "movie" | "series" | "live"; categoryName: string; title: string }
   | { name: "details"; contentType: "MOVIE" | "SERIES"; contentId: number; tmdbId?: number | null }
   | { name: "person"; personId: number; personName: string }
-  | { name: "live" }
+  | { name: "live"; initialCategory?: string | null }
   | { name: "epg" }
   | { name: "multiscreen" }
   | { name: "search" }

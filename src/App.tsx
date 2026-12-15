@@ -238,7 +238,7 @@ export default function App() {
         />
       );
     case "live":
-      return <LiveScreen {...nav} />;
+      return <LiveScreen {...nav} initialCategory={current.initialCategory} />;
     case "epg":
       return <EPGScreen {...nav} />;
     case "multiscreen":
