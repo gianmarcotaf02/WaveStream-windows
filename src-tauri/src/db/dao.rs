@@ -1020,6 +1020,17 @@ impl Database {
         })
     }
 
+    pub fn count_movies_by_playlist(&self, playlist_id: i64) -> Result<usize> {
+        self.with_conn(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM movies WHERE playlistId = ?1 AND isHidden = 0",
+                params![playlist_id],
+                |row| row.get(0),
+            )?;
+            Ok(count.max(0) as usize)
+        })
+    }
+
     pub fn get_movies_by_playlist(
         &self,
         playlist_id: i64,
@@ -1671,6 +1682,17 @@ impl Database {
             let mut stmt = conn.prepare(&sql)?;
             let rows = stmt.query_map(params![limit as i64], row_to_series)?;
             rows.collect()
+        })
+    }
+
+    pub fn count_series_by_playlist(&self, playlist_id: i64) -> Result<usize> {
+        self.with_conn(|conn| {
+            let count: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM series WHERE playlistId = ?1 AND isHidden = 0",
+                params![playlist_id],
+                |row| row.get(0),
+            )?;
+            Ok(count.max(0) as usize)
         })
     }
 

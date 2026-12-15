@@ -343,7 +343,6 @@ button.glass-surface {
   transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
               box-shadow 220ms ease,
               border-color 220ms ease;
-  will-change: transform;
 }
 
 .tv-focus:hover,
@@ -368,7 +367,6 @@ body.keyboard-nav .tv-focus:focus {
   transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
               box-shadow 200ms ease,
               background-color 200ms ease;
-  will-change: transform;
 }
 
 .tv-focus-pill:hover,
@@ -386,13 +384,31 @@ body.keyboard-nav .tv-focus-pill:focus {
   transform: scale(0.98);
 }
 
+.tv-focus-sidebar {
+  position: relative;
+  outline: none;
+  transition: box-shadow 180ms ease,
+              background-color 180ms ease,
+              border-color 180ms ease;
+}
+
+.tv-focus-sidebar:hover,
+.tv-focus-sidebar:focus-visible,
+body.keyboard-nav .tv-focus-sidebar:focus {
+  z-index: 4;
+  outline: none;
+  box-shadow:
+    0 0 0 2px var(--accent),
+    0 4px 14px rgba(var(--accent-rgb), 0.26);
+}
+
 /* Global keyboard/gamepad board focus ring for all interactive controls */
-body.keyboard-nav button:not(.tv-focus):not(.tv-focus-pill):focus,
-body.keyboard-nav [role="button"]:not(.tv-focus):not(.tv-focus-pill):focus,
-body.keyboard-nav a:not(.tv-focus):not(.tv-focus-pill):focus,
+body.keyboard-nav button:not(.tv-focus):not(.tv-focus-pill):not(.tv-focus-sidebar):focus,
+body.keyboard-nav [role="button"]:not(.tv-focus):not(.tv-focus-pill):not(.tv-focus-sidebar):focus,
+body.keyboard-nav a:not(.tv-focus):not(.tv-focus-pill):not(.tv-focus-sidebar):focus,
 body.keyboard-nav select:focus,
-body.keyboard-nav [tabindex]:not([tabindex="-1"]):not(.tv-focus):not(.tv-focus-pill):focus,
-:focus-visible:not(.tv-focus):not(.tv-focus-pill) {
+body.keyboard-nav [tabindex]:not([tabindex="-1"]):not(.tv-focus):not(.tv-focus-pill):not(.tv-focus-sidebar):focus,
+:focus-visible:not(.tv-focus):not(.tv-focus-pill):not(.tv-focus-sidebar) {
   outline: 2.5px solid var(--accent);
   outline-offset: 2px;
   box-shadow:
@@ -575,4 +591,43 @@ body.keyboard-nav textarea:focus {
   .hero-exit-prev {
     animation: none;
   }
+
+  .live-badge-pulse {
+    animation: none !important;
+  }
+}
+
+/* ==========================================================================
+   Compositor & Layout Performance Helpers
+   ========================================================================== */
+
+.perf-grid-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 160px 240px;
+}
+
+.perf-channel-card {
+  content-visibility: auto;
+  contain-intrinsic-size: 280px 88px;
+}
+
+@keyframes liveBadgePulse {
+  0%, 100% {
+    background: rgba(255, 59, 48, 0.65);
+    opacity: 1;
+  }
+  50% {
+    background: rgba(255, 59, 48, 0.42);
+    opacity: 0.85;
+  }
+}
+
+.live-badge-pulse {
+  animation: liveBadgePulse 1.6s ease-in-out infinite;
+}
+
+body.app-hidden *,
+body.app-hidden *::before,
+body.app-hidden *::after {
+  animation-play-state: paused !important;
 }

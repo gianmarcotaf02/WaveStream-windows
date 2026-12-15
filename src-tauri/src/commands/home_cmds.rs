@@ -568,22 +568,29 @@ pub async fn get_tab_data(
             (Vec::new(), Vec::new(), Vec::new(), Vec::new())
         };
 
-    let movie_map: HashMap<i64, Movie> = all_movies.iter().map(|m| (m.id, m.clone())).collect();
-    let series_map: HashMap<i64, Series> = all_series.iter().map(|s| (s.id, s.clone())).collect();
+    let movie_map: HashMap<i64, &Movie> = all_movies.iter().map(|m| (m.id, m)).collect();
+    let series_map: HashMap<i64, &Series> = all_series.iter().map(|s| (s.id, s)).collect();
 
-    let mut recent_movies: Vec<Movie> = all_movies
+    let mut recent_movies_refs: Vec<&Movie> = all_movies
         .iter()
         .filter(|m| {
             has_poster_movie(m)
                 && !content_filters::should_exclude_movie_category(m.category.as_deref())
                 && !content_filters::is_adult_content(Some(&m.name), m.category.as_deref())
         })
+        .collect();
+    recent_movies_refs.sort_by(|a, b| {
+        b.playlist_order
+            .cmp(&a.playlist_order)
+            .then_with(|| b.added_at.cmp(&a.added_at))
+    });
+    let recent_movies: Vec<Movie> = recent_movies_refs
+        .into_iter()
+        .take(25)
         .cloned()
         .collect();
-    sort_movies_recent_playlist_order(&mut recent_movies);
-    recent_movies.truncate(25);
 
-    let mut recent_series: Vec<Series> = all_series
+    let mut recent_series_refs: Vec<&Series> = all_series
         .iter()
         .filter(|s| {
             has_poster_series(s)
@@ -591,10 +598,17 @@ pub async fn get_tab_data(
                 && !content_filters::is_hidden_series_name(&s.name)
                 && !content_filters::is_adult_content(Some(&s.name), s.category.as_deref())
         })
+        .collect();
+    recent_series_refs.sort_by(|a, b| {
+        b.playlist_order
+            .cmp(&a.playlist_order)
+            .then_with(|| b.added_at.cmp(&a.added_at))
+    });
+    let recent_series: Vec<Series> = recent_series_refs
+        .into_iter()
+        .take(25)
         .cloned()
         .collect();
-    sort_series_recent_playlist_order(&mut recent_series);
-    recent_series.truncate(25);
 
     let selected_genres: Vec<String> = if let Some(pid) = profile_id {
         state
@@ -758,7 +772,7 @@ pub async fn get_tab_data(
             break;
         }
         if wp.content_type == ContentType::Movie && (norm_tab == "HOME" || norm_tab == "MOVIES") {
-            if let Some(m) = movie_map.get(&wp.content_id) {
+            if let Some(&m) = movie_map.get(&wp.content_id) {
                 if !should_exclude_from_hero(&m.name, m.category.as_deref())
                     && seen_vod.insert(("movie", m.id))
                 {
@@ -779,7 +793,7 @@ pub async fn get_tab_data(
             && (norm_tab == "HOME" || norm_tab == "SERIES")
         {
             let sid = wp.series_id.unwrap_or(wp.content_id);
-            if let Some(sr) = series_map.get(&sid) {
+            if let Some(&sr) = series_map.get(&sid) {
                 if !should_exclude_from_hero(&sr.name, sr.category.as_deref())
                     && seen_vod.insert(("series", sr.id))
                 {
@@ -816,7 +830,7 @@ pub async fn get_tab_data(
             if seen_vod.contains(&("series", sid)) {
                 continue;
             }
-            if let Some(sr) = series_map.get(&sid) {
+            if let Some(&sr) = series_map.get(&sid) {
                 let eps = state.db.get_episodes_by_series(sid).unwrap_or_default();
                 if let Some((next_s, next_e)) =
                     find_next_episode(&eps, wp.season.unwrap_or(1), wp.episode.unwrap_or(1))

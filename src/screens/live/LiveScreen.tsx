@@ -68,7 +68,10 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    const id = window.setInterval(() => {
+      if (document.hidden) return;
+      setNowMs(Date.now());
+    }, 30_000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -398,7 +401,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
           borderRight: "1px solid var(--surface-border)",
           display: "flex",
           flexDirection: "column",
-          padding: "16px 12px",
+          padding: "16px 8px",
           gap: 10,
         }}
       >
@@ -407,7 +410,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
             display: "flex",
             alignItems: "center",
             gap: 10,
-            padding: "0 4px 8px 4px",
+            padding: "0 8px 8px 8px",
           }}
         >
           <button
@@ -446,11 +449,11 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
         </div>
 
         {/* Fixed special categories */}
-        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 4, padding: "2px 6px" }}>
           <button
             type="button"
             onClick={() => setSelectedCategory(RECENT_CATEGORY)}
-            className="tv-focus-pill"
+            className="tv-focus-sidebar"
             style={{
               width: "100%",
               padding: "10px 12px",
@@ -485,7 +488,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
           <button
             type="button"
             onClick={() => setSelectedCategory(ALL_CATEGORY)}
-            className="tv-focus-pill"
+            className="tv-focus-sidebar"
             style={{
               width: "100%",
               padding: "10px 12px",
@@ -522,7 +525,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
           style={{
             height: 1,
             background: "var(--surface-border)",
-            margin: "2px 4px",
+            margin: "2px 8px",
           }}
         />
 
@@ -531,10 +534,11 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
           style={{
             flex: 1,
             overflowY: "auto",
+            overflowX: "hidden",
             display: "flex",
             flexDirection: "column",
             gap: 4,
-            paddingRight: 2,
+            padding: "4px 6px",
           }}
         >
           {sidebarItems.map((cat) => {
@@ -546,7 +550,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
                 type="button"
                 onClick={() => setSelectedCategory(cat.name)}
                 onContextMenu={(e) => handleToggleFavoriteCategory(e, cat.name)}
-                className="tv-focus-pill"
+                className="tv-focus-sidebar"
                 style={{
                   width: "100%",
                   padding: "9px 12px",
@@ -868,6 +872,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
               return (
                 <GlassCard
                   key={ch.id}
+                  className="perf-channel-card"
                   onClick={() => openChannel(ch, prog)}
                   style={{
                     padding: 14,
@@ -898,6 +903,7 @@ export const LiveScreen: React.FC<NavProps> = ({ navigate, goBack }) => {
                           src={ch.logoUrl}
                           alt=""
                           loading="lazy"
+                          decoding="async"
                           style={{
                             width: "100%",
                             height: "100%",

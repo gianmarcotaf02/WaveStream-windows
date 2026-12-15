@@ -325,16 +325,16 @@ impl MpvEngine {
                 ("demuxer-lavf-analyzeduration", "1.2"),
                 ("demuxer-lavf-probesize", "1048576"),
                 ("demuxer-readahead-secs", "4"),
-                ("demuxer-max-bytes", "67108864"),
-                ("demuxer-max-back-bytes", "67108864"),
+                ("demuxer-max-bytes", "33554432"),
+                ("demuxer-max-back-bytes", "16777216"),
             ]
         } else {
             &[
                 ("demuxer-lavf-analyzeduration", "1.5"),
                 ("demuxer-lavf-probesize", "2097152"),
                 ("demuxer-readahead-secs", "20"),
-                ("demuxer-max-bytes", "157286400"),
-                ("demuxer-max-back-bytes", "52428800"),
+                ("demuxer-max-bytes", "83886080"),
+                ("demuxer-max-back-bytes", "25165824"),
                 ("hr-seek", "yes"),
                 ("hr-seek-framedrop", "yes"),
             ]
@@ -347,6 +347,12 @@ impl MpvEngine {
                 self.set_property_best_effort(k, v);
             }
         }
+    }
+
+    pub fn apply_multiscreen_profile(&self) {
+        self.set_property_best_effort("demuxer-max-bytes", "16777216");
+        self.set_property_best_effort("demuxer-max-back-bytes", "4194304");
+        self.set_property_best_effort("demuxer-readahead-secs", "2");
     }
 
     pub fn reconfigure_mode(&mut self, is_live: bool) {

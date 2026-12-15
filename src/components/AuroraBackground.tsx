@@ -11,7 +11,7 @@ export interface AuroraBackgroundProps {
  * two slow-drifting radial glows (accent top-right, deep teal bottom-left).
  */
 export const AuroraBackground: React.FC<AuroraBackgroundProps> = ({
-  staticMode = false,
+  staticMode = true,
   className = "",
   style,
 }) => {

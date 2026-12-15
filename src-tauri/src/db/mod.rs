@@ -45,6 +45,8 @@ impl Database {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "busy_timeout", 5000i64)?;
+        conn.pragma_update(None, "cache_size", -16000i64)?;
+        conn.pragma_update(None, "temp_store", "MEMORY")?;
         Ok(())
     }
 
@@ -73,7 +75,7 @@ impl Database {
 
     pub fn checkpoint(&self) -> Result<()> {
         let conn = self.lock_conn();
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        conn.execute_batch("PRAGMA optimize; PRAGMA wal_checkpoint(TRUNCATE);")
     }
 
     pub fn rebuild_fts(&self) -> Result<()> {

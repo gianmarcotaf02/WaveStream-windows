@@ -118,6 +118,7 @@ export const TvContentCard: React.FC<TvContentCardProps> = ({
             src={item.posterUrl}
             alt={item.title}
             loading="lazy"
+            decoding="async"
             draggable={false}
             onError={() => setImgError(true)}
             style={{

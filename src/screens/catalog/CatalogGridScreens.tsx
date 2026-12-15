@@ -703,7 +703,7 @@ const SidebarCategoryButton: React.FC<{
   <button
     type="button"
     onClick={onClick}
-    className="tv-focus-pill"
+    className="tv-focus-sidebar"
     style={{
       width: "100%",
       display: "flex",
@@ -1059,6 +1059,7 @@ const CatalogShell: React.FC<CatalogShellProps> = ({
                       key={`${item.contentType}_${item.id}`}
                       item={item}
                       fillWidth
+                      className="perf-grid-card"
                       onClick={() => onItemClick(item)}
                     />
                   ))}

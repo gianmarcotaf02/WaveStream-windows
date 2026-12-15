@@ -97,7 +97,7 @@ fn spawn_player_state_loop(app: AppHandle) {
     }
 
     tauri::async_runtime::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_millis(250));
+        let mut interval = tokio::time::interval(Duration::from_millis(400));
         let mut tick_count: u64 = 0;
         let mut cached_tracks: Vec<MediaTrack> = Vec::new();
         loop {
@@ -478,6 +478,7 @@ pub async fn multiscreen_open(
 
         let engine_res = tokio::task::spawn_blocking(move || -> Result<MpvEngine, String> {
             let mut engine = MpvEngine::create(Some(wid), is_live).map_err(|e| e.to_string())?;
+            engine.apply_multiscreen_profile();
             let _ = engine.set_volume(target_vol);
             engine.load_url(&url_for_init).map_err(|e| e.to_string())?;
             Ok(engine)

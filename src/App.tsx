@@ -121,6 +121,17 @@ export default function App() {
       .catch(() => {});
   }, []);
 
+  useEffect(() => {
+    const syncVisibility = () => {
+      document.body.classList.toggle("app-hidden", document.hidden);
+    };
+    syncVisibility();
+    document.addEventListener("visibilitychange", syncVisibility);
+    return () => {
+      document.removeEventListener("visibilitychange", syncVisibility);
+    };
+  }, []);
+
   const isVideoSurfaceRoute =
     current.name === "player" || current.name === "multiscreen";
 

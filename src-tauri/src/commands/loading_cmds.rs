@@ -11,6 +11,7 @@ use crate::db::models::{Movie, Playlist, SerieAMatch as DbSerieAMatch, Series};
 use crate::db::now_millis;
 use crate::enrichment::tmdb::TmdbItem;
 use crate::iptv::content_filters;
+use crate::iptv::name_parser::ContentNameParser;
 
 const WEEK_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const SERIE_A_TTL_MS: i64 = 4 * 60 * 60 * 1000;
@@ -209,11 +210,18 @@ fn match_local_series<'a>(
             if let Some(iy) = item_year {
                 if let Some(found) = cands
                     .iter()
-                    .find(|s| s.year.map(|sy| (sy - iy).abs() <= 1).unwrap_or(true))
+                    .find(|s| s.year.map(|sy| (sy - iy).abs() <= 1).unwrap_or(false))
                 {
                     return Some(*found);
                 }
-            } else if let Some(first) = cands.first() {
+                if let Some(found) = cands
+                    .iter()
+                    .find(|s| s.year.map(|sy| sy >= iy && sy - iy <= 5).unwrap_or(true))
+                {
+                    return Some(*found);
+                }
+            }
+            if let Some(first) = cands.first() {
                 return Some(*first);
             }
         }
@@ -343,16 +351,14 @@ pub async fn run_loading_pipeline(
             && !content_filters::is_adult_content(Some(&s.name), s.category.as_deref())
     };
 
-    let all_movies: Vec<Movie> = playlists
+    let total_movies_count: usize = playlists
         .iter()
-        .flat_map(|pl| state.db.get_movies_by_playlist(pl.id, false).unwrap_or_default())
-        .filter(|m| is_allowed_movie(m))
-        .collect();
-    let all_series: Vec<Series> = playlists
+        .map(|pl| state.db.count_movies_by_playlist(pl.id).unwrap_or(0))
+        .sum();
+    let total_series_count: usize = playlists
         .iter()
-        .flat_map(|pl| state.db.get_series_by_playlist(pl.id, false).unwrap_or_default())
-        .filter(|s| is_allowed_series(s))
-        .collect();
+        .map(|pl| state.db.count_series_by_playlist(pl.id).unwrap_or(0))
+        .sum();
     let allowed_trending_m_count = state
         .db
         .get_trending_movies(20)
@@ -370,13 +376,24 @@ pub async fn run_loading_pipeline(
     let need_trending = force
         || prefs.tmdb_popular_last_update <= 0
         || (now - prefs.tmdb_popular_last_update > WEEK_MS)
-        || (allowed_trending_m_count < 5 && all_movies.len() > 50)
-        || (allowed_trending_s_count < 5 && all_series.len() > 50);
+        || (allowed_trending_m_count < 5 && total_movies_count > 50)
+        || (allowed_trending_s_count < 5 && total_series_count > 50);
 
     let tmdb = state.effective_tmdb();
 
     if need_trending {
         emit_loading(&app, 0, "", "trending", 48, "Aggiornamento tendenze TMDB...");
+        let all_movies: Vec<Movie> = playlists
+            .iter()
+            .flat_map(|pl| state.db.get_movies_by_playlist(pl.id, false).unwrap_or_default())
+            .filter(|m| is_allowed_movie(m))
+            .collect();
+        let all_series: Vec<Series> = playlists
+            .iter()
+            .flat_map(|pl| state.db.get_series_by_playlist(pl.id, false).unwrap_or_default())
+            .filter(|s| is_allowed_series(s))
+            .collect();
+        let name_parser = ContentNameParser::new();
         let (tr_movies_res, tr_series_res) = tokio::join!(
             tmdb.get_trending_movies_3_pages(),
             tmdb.get_trending_series_3_pages()
@@ -390,9 +407,14 @@ pub async fn run_loading_pipeline(
                     if let Some(tid) = m.tmdb_id {
                         by_tmdb.entry(tid as i64).or_default().push(m);
                     }
-                    let k1 = normalize_match_title(m.clean_name.as_deref().unwrap_or(&m.name));
-                    if !k1.is_empty() {
-                        by_title.entry(k1).or_default().push(m);
+                    let cleaned = name_parser.clean_title(m.clean_name.as_deref().unwrap_or(&m.name));
+                    let k_clean = normalize_match_title(&cleaned);
+                    if !k_clean.is_empty() {
+                        by_title.entry(k_clean.clone()).or_default().push(m);
+                    }
+                    let k_raw = normalize_match_title(&m.name);
+                    if !k_raw.is_empty() && k_raw != k_clean {
+                        by_title.entry(k_raw).or_default().push(m);
                     }
                     if let Some(ref tt) = m.tmdb_title {
                         let k2 = normalize_match_title(tt);
@@ -435,9 +457,14 @@ pub async fn run_loading_pipeline(
                     if let Some(tid) = s.tmdb_id {
                         by_tmdb.entry(tid as i64).or_default().push(s);
                     }
-                    let k1 = normalize_match_title(&s.name);
-                    if !k1.is_empty() {
-                        by_title.entry(k1).or_default().push(s);
+                    let cleaned = name_parser.clean_title(&s.name);
+                    let k_clean = normalize_match_title(&cleaned);
+                    if !k_clean.is_empty() {
+                        by_title.entry(k_clean.clone()).or_default().push(s);
+                    }
+                    let k_raw = normalize_match_title(&s.name);
+                    if !k_raw.is_empty() && k_raw != k_clean {
+                        by_title.entry(k_raw).or_default().push(s);
                     }
                     if let Some(ref tn) = s.tmdb_name {
                         let k2 = normalize_match_title(tn);
@@ -991,5 +1018,116 @@ mod tests {
         );
         assert_eq!(extract_year_from_date(Some("2026-05-14")), Some(2026));
         assert_eq!(extract_year_from_date(None), None);
+    }
+
+    fn make_test_series(id: i64, name: &str, year: Option<i32>) -> Series {
+        Series {
+            id,
+            playlist_id: 1,
+            name: name.to_string(),
+            logo_url: None,
+            category: Some("Serie TV".to_string()),
+            category_id: None,
+            trending_category: None,
+            xtream_series_id: None,
+            xtream_plot: None,
+            xtream_backdrop_url: None,
+            xtream_cast: None,
+            xtream_director: None,
+            xtream_genre: None,
+            xtream_rating: None,
+            tmdb_id: None,
+            tmdb_imdb_id: None,
+            tmdb_poster_path: None,
+            tmdb_backdrop_path: None,
+            tmdb_name: None,
+            tmdb_original_name: None,
+            tmdb_overview: None,
+            tmdb_first_air_date: None,
+            tmdb_vote_average: None,
+            tmdb_vote_count: None,
+            tmdb_popularity: None,
+            tmdb_genres: None,
+            tmdb_number_of_seasons: None,
+            tmdb_number_of_episodes: None,
+            tmdb_cast: None,
+            tmdb_cast_json: None,
+            tmdb_crew_json: None,
+            tmdb_status: None,
+            tmdb_trailer_key: None,
+            tmdb_age_rating: None,
+            tmdb_age_rating_checked_at: None,
+            tmdb_logo_path: None,
+            tmdb_logo_options_json: None,
+            season_count: 1,
+            episode_count: 10,
+            is_hidden: false,
+            added_at: 0,
+            tmdb_last_fetch_at: None,
+            playlist_order: 0,
+            year,
+            latest_episode_added_at: None,
+            latest_episode_season: None,
+            latest_episode_number: None,
+            episodes_last_fetched_at: None,
+            omdb_imdb_rating: None,
+            omdb_rotten_tomatoes_score: None,
+            omdb_metacritic_score: None,
+            omdb_audience_score: None,
+            omdb_last_fetch_at: None,
+        }
+    }
+
+    fn make_test_tmdb_item(id: i64, title: &str, release_date: Option<&str>) -> TmdbItem {
+        TmdbItem {
+            id,
+            title: title.to_string(),
+            original_title: title.to_string(),
+            poster_path: None,
+            backdrop_path: None,
+            overview: None,
+            vote_average: 8.0,
+            release_date: release_date.map(|s| s.to_string()),
+            genre_ids: vec![],
+            media_type: "tv".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_match_local_series_with_year_and_sub_ita_suffixes() {
+        let name_parser = ContentNameParser::new();
+        let series_list = vec![
+            make_test_series(1, "House of the Dragon (2022)", Some(2022)),
+            make_test_series(2, "Fallout (2024)", Some(2024)),
+            make_test_series(3, "Girl from Nowhere (2018) SUB ITA", Some(2018)),
+            make_test_series(4, "Tulsa King (2024)", Some(2024)),
+        ];
+
+        let by_tmdb: HashMap<i64, Vec<&Series>> = HashMap::new();
+        let mut by_title: HashMap<String, Vec<&Series>> = HashMap::new();
+        for s in &series_list {
+            let cleaned = name_parser.clean_title(&s.name);
+            let k_clean = normalize_match_title(&cleaned);
+            if !k_clean.is_empty() {
+                by_title.entry(k_clean.clone()).or_default().push(s);
+            }
+            let k_raw = normalize_match_title(&s.name);
+            if !k_raw.is_empty() && k_raw != k_clean {
+                by_title.entry(k_raw).or_default().push(s);
+            }
+        }
+
+        let tmdb_items = vec![
+            (make_test_tmdb_item(94997, "House of the Dragon", Some("2022-08-21")), 1),
+            (make_test_tmdb_item(106379, "Fallout", Some("2024-04-10")), 2),
+            (make_test_tmdb_item(82596, "Girl from Nowhere", Some("2018-08-08")), 3),
+            (make_test_tmdb_item(153312, "Tulsa King", Some("2022-11-13")), 4),
+        ];
+
+        for (item, expected_id) in tmdb_items {
+            let matched = match_local_series(&item, &by_tmdb, &by_title)
+                .unwrap_or_else(|| panic!("Expected match for {}", item.title));
+            assert_eq!(matched.id, expected_id);
+        }
     }
 }

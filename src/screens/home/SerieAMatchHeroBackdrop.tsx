@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useState } from "react";
+import React, { useId } from "react";
 import { SerieAMatch } from "../../api/tauri";
 import { getTeamColors } from "./serieATeamColors";
 
@@ -157,31 +157,18 @@ export const SerieAMatchHeroBackdrop: React.FC<SerieAMatchHeroBackdropProps> = (
 };
 
 export const SerieAMatchLiveBadge: React.FC = () => {
-  const [pulseHigh, setPulseHigh] = useState(true);
-
-  useEffect(() => {
-    const reduced =
-      typeof window !== "undefined" &&
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    if (reduced) return;
-    const id = window.setInterval(() => setPulseHigh((p) => !p), 800);
-    return () => window.clearInterval(id);
-  }, []);
-
   return (
     <div
+      className="live-badge-pulse"
       style={{
         display: "inline-flex",
         alignItems: "center",
         gap: 8,
         padding: "5px 12px",
         borderRadius: 9999,
-        background: pulseHigh
-          ? "rgba(255, 59, 48, 0.65)"
-          : "rgba(255, 59, 48, 0.42)",
+        background: "rgba(255, 59, 48, 0.65)",
         border: "1px solid rgba(255, 59, 48, 0.90)",
         backdropFilter: "blur(12px)",
-        transition: "background 800ms ease",
       }}
     >
       <span
