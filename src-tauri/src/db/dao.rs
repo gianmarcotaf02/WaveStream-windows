@@ -1389,6 +1389,37 @@ impl Database {
         })
     }
 
+    pub fn update_stream_provider_category(
+        &self,
+        provider_id: i64,
+        category: &str,
+        category_id: Option<&str>,
+    ) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "UPDATE stream_providers SET category = ?1, categoryId = COALESCE(?2, categoryId) WHERE id = ?3",
+                params![category, category_id, provider_id],
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn get_category_name_by_external_id(
+        &self,
+        playlist_id: i64,
+        category_type: &str,
+        external_id: &str,
+    ) -> Result<Option<String>> {
+        self.with_conn(|conn| {
+            conn.query_row(
+                "SELECT name FROM categories WHERE playlistId = ?1 AND type = ?2 AND externalId = ?3 LIMIT 1",
+                params![playlist_id, category_type, external_id],
+                |row| row.get(0),
+            )
+            .optional()
+        })
+    }
+
     // =========================================================================
     // Series & Episodes
     // =========================================================================

@@ -110,8 +110,9 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   // Dialogs
   const [showQualityDialog, setShowQualityDialog] = useState(false);
   const [probedHeights, setProbedHeights] = useState<Record<number, number>>({});
+  const [probedCategories, setProbedCategories] = useState<Record<number, string>>({});
   const [probingProviderId, setProbingProviderId] = useState<number | null>(null);
-  const [failedProbeIds, setFailedProbeIds] = useState<Set<number>>(new Set());
+  const attemptedProbeIdsRef = useRef<Set<number>>(new Set());
   const [showListsDialog, setShowListsDialog] = useState(false);
   const [customGroups, setCustomGroups] = useState<CustomGroup[]>([]);
   const [selectedGroupIds, setSelectedGroupIds] = useState<Set<number>>(new Set());
@@ -861,14 +862,21 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
   const providers: StreamProvider[] = movieData?.providers || [];
 
   useEffect(() => {
-    if (!showQualityDialog || providers.length === 0) return;
+    attemptedProbeIdsRef.current.clear();
+    setProbedHeights({});
+    setProbedCategories({});
+  }, [contentId]);
+
+  useEffect(() => {
+    if (!showQualityDialog) return;
+    const list = movieData?.providers || [];
+    if (list.length === 0) return;
     let cancelled = false;
-    const pending = providers.filter(
+    const pending = list.filter(
       (p) =>
         p.id > 0 &&
-        (p.detectedHeight ?? 0) <= 0 &&
-        !(p.id in probedHeights) &&
-        !failedProbeIds.has(p.id)
+        !attemptedProbeIdsRef.current.has(p.id) &&
+        ((p.detectedHeight ?? 0) <= 0 || !p.category)
     );
     if (pending.length === 0) return;
 
@@ -877,23 +885,24 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
         if (cancelled) break;
         setProbingProviderId(p.id);
         try {
-          const height = await tauriApi.probeStreamProviderQuality(p.id);
+          const res = await tauriApi.probeStreamProviderQuality(p.id);
           if (cancelled) break;
-          if (height && height > 0) {
-            setProbedHeights((prev) => ({ ...prev, [p.id]: height }));
-          } else {
-            setFailedProbeIds((prev) => new Set(prev).add(p.id));
+          attemptedProbeIdsRef.current.add(p.id);
+          if (res?.height && res.height > 0) {
+            setProbedHeights((prev) => ({ ...prev, [p.id]: res.height! }));
+          }
+          if (res?.category) {
+            setProbedCategories((prev) => ({ ...prev, [p.id]: res.category! }));
           }
         } catch {
-          if (!cancelled) {
-            setFailedProbeIds((prev) => new Set(prev).add(p.id));
-          }
+          if (cancelled) break;
+          attemptedProbeIdsRef.current.add(p.id);
         } finally {
           if (!cancelled) {
             setProbingProviderId((cur) => (cur === p.id ? null : cur));
           }
         }
-        await new Promise((r) => setTimeout(r, 150));
+        await new Promise((r) => setTimeout(r, 120));
       }
     };
 
@@ -902,7 +911,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
       cancelled = true;
       setProbingProviderId(null);
     };
-  }, [showQualityDialog, providers, probedHeights, failedProbeIds]);
+  }, [showQualityDialog, movieData?.movie.id]);
 
   return (
     <div
@@ -1683,6 +1692,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
           {providers.map((p) => {
             const measuredHeight = probedHeights[p.id] ?? p.detectedHeight ?? null;
+            const resolvedCategory = probedCategories[p.id] ?? p.category;
             const isProbing = probingProviderId === p.id;
             const detectedLabel =
               measuredHeight && measuredHeight > 0
@@ -1768,7 +1778,7 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                       marginTop: 4,
                     }}
                   >
-                    {p.category && (
+                    {resolvedCategory && (
                       <span
                         style={{
                           padding: "2px 7px",
@@ -1779,13 +1789,13 @@ export const DetailsScreen: React.FC<DetailsScreenProps> = ({
                           fontWeight: 600,
                         }}
                       >
-                        {p.category}
+                        {resolvedCategory}
                       </span>
                     )}
                     {metaParts.length > 0 && (
                       <span>{metaParts.join(" · ")}</span>
                     )}
-                    {!p.category && metaParts.length === 0 && (
+                    {!resolvedCategory && metaParts.length === 0 && (
                       <span>Stream VOD</span>
                     )}
                   </div>

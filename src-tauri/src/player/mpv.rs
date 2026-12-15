@@ -21,6 +21,8 @@ pub const LIVE_EDGE_THRESHOLD_MS: i64 = 5_000;
 const MPV_FORMAT_INT64: c_int = 4;
 const MPV_FORMAT_DOUBLE: c_int = 5;
 
+pub const MPV_EVENT_NONE: i32 = 0;
+pub const MPV_EVENT_SHUTDOWN: i32 = 1;
 pub const MPV_EVENT_END_FILE: i32 = 7;
 pub const MPV_EVENT_FILE_LOADED: i32 = 8;
 pub const MPV_EVENT_PLAYBACK_RESTART: i32 = 21;
@@ -194,6 +196,29 @@ pub fn build_stream_variants(url: &str) -> Vec<String> {
         variants.push(url.replacen(".ts?", ".m3u8?", 1));
     }
     variants
+}
+
+pub fn normalize_video_resolution_height(width: i64, height: i64) -> Option<i32> {
+    if width <= 0 && height <= 0 {
+        return None;
+    }
+    if width >= 3800 || height >= 2100 {
+        Some(2160)
+    } else if width >= 2500 || height >= 1400 {
+        Some(1440)
+    } else if width >= 1800 || height >= 1000 {
+        Some(1080)
+    } else if width >= 1200 || height >= 700 {
+        Some(720)
+    } else if width >= 960 || height >= 540 {
+        Some(576)
+    } else if width >= 720 || height >= 460 {
+        Some(480)
+    } else if height > 0 {
+        Some(height as i32)
+    } else {
+        None
+    }
 }
 
 pub fn video_quality_label(height: i64) -> Option<String> {
@@ -747,30 +772,92 @@ impl MpvEngine {
         self.poll_event_detail(timeout_sec).map(|(id, _)| id)
     }
 
-    /// Headless probe of a media URL to detect its real video height in pixels.
+    fn create_for_probe() -> Result<Self, MpvError> {
+        let lib = MpvLib::shared()?;
+        let handle = unsafe { (lib.mpv_create)() };
+        if handle.is_null() {
+            return Err(MpvError::CreateFailed);
+        }
+        let engine = Self {
+            lib,
+            handle,
+            is_live: false,
+            stream_variants: Vec::new(),
+            variant_index: 0,
+            buffering_retry_count: 0,
+            has_reached_ready: false,
+            buffering_since: None,
+            next_retry_at: None,
+        };
+        engine.set_option("vo", "null")?;
+        engine.set_option("ao", "null")?;
+        engine.set_option("idle", "yes")?;
+        engine.set_option("force-window", "no")?;
+        engine.set_option("ytdl", "no")?;
+        engine.set_option("aid", "no")?;
+        engine.set_option("sid", "no")?;
+        engine.set_option("pause", "yes")?;
+        engine.set_option_best_effort("cache", "no");
+        engine.set_option_best_effort("user-agent", "WaveStream/1.0");
+        engine.set_option_best_effort("tls-verify", "no");
+        engine.set_option_best_effort("network-timeout", "4");
+        engine.set_option_best_effort("demuxer-lavf-probesize", "524288");
+        engine.set_option_best_effort("demuxer-lavf-analyzeduration", "1.0");
+        let init_code = unsafe { (engine.lib.mpv_initialize)(engine.handle) };
+        if init_code < 0 {
+            return Err(MpvError::MpvCode {
+                code: init_code,
+                message: engine.lib.error_str(init_code),
+            });
+        }
+        Ok(engine)
+    }
+
+    /// Headless probe of a media URL to detect its real video resolution tier (normalized height).
     pub fn probe_video_height(url: &str, timeout: std::time::Duration) -> Option<i32> {
-        let mut engine = Self::create(None, false).ok()?;
-        engine.set_property_best_effort("ao", "null");
-        engine.set_property_best_effort("pause", "yes");
-        engine.set_property_best_effort("demuxer-max-bytes", "4194304");
-        engine.set_property_best_effort("demuxer-readahead-secs", "1");
-        engine.set_property_best_effort("network-timeout", "4");
+        let mut engine = Self::create_for_probe().ok()?;
         if engine.load_url(url).is_err() {
             return None;
         }
         let start = std::time::Instant::now();
         while start.elapsed() < timeout {
             while let Some((ev, reason)) = engine.poll_event_detail(0.0) {
-                if ev == MPV_EVENT_END_FILE && reason == MPV_END_FILE_REASON_ERROR {
+                if ev == MPV_EVENT_NONE {
+                    break;
+                }
+                if ev == MPV_EVENT_SHUTDOWN
+                    || (ev == MPV_EVENT_END_FILE && reason == MPV_END_FILE_REASON_ERROR)
+                {
                     return None;
                 }
             }
-            if let Some(h) = engine
-                .get_property_i64("video-params/h")
-                .or_else(|| engine.get_property_i64("height"))
-                .filter(|&v| v > 0)
-            {
-                return Some(h as i32);
+            if let Some(track_count) = engine.get_property_i64("track-list/count") {
+                for i in 0..track_count {
+                    let ttype = engine.get_property_string(&format!("track-list/{i}/type"));
+                    if ttype.as_deref() == Some("video") {
+                        let w = engine
+                            .get_property_i64(&format!("track-list/{i}/demux-w"))
+                            .unwrap_or(0);
+                        let h = engine
+                            .get_property_i64(&format!("track-list/{i}/demux-h"))
+                            .unwrap_or(0);
+                        if let Some(norm) = normalize_video_resolution_height(w, h) {
+                            return Some(norm);
+                        }
+                    }
+                }
+            }
+            let (fw, fh) = if let Some(h) = engine.get_property_i64("dheight").filter(|&v| v > 0) {
+                (engine.get_property_i64("dwidth").unwrap_or(0), h)
+            } else if let Some(h) = engine.get_property_i64("video-params/h").filter(|&v| v > 0) {
+                (engine.get_property_i64("video-params/w").unwrap_or(0), h)
+            } else if let Some(h) = engine.get_property_i64("height").filter(|&v| v > 0) {
+                (engine.get_property_i64("width").unwrap_or(0), h)
+            } else {
+                (0, 0)
+            };
+            if let Some(norm) = normalize_video_resolution_height(fw, fh) {
+                return Some(norm);
             }
             std::thread::sleep(std::time::Duration::from_millis(80));
         }
@@ -901,5 +988,29 @@ mod tests {
             vec!["http://host/live/123.ts", "http://host/live/123.m3u8"]
         );
         assert_eq!(video_quality_label(1080).as_deref(), Some("1080p"));
+    }
+
+    #[test]
+    fn test_normalize_video_resolution_height_cinemascope() {
+        assert_eq!(normalize_video_resolution_height(1920, 800), Some(1080));
+        assert_eq!(normalize_video_resolution_height(3840, 1600), Some(2160));
+        assert_eq!(normalize_video_resolution_height(1280, 534), Some(720));
+        assert_eq!(normalize_video_resolution_height(1920, 1080), Some(1080));
+        assert_eq!(normalize_video_resolution_height(0, 0), None);
+    }
+
+    #[test]
+    fn test_probe_video_height_terminates_on_unreachable_url() {
+        let start = Instant::now();
+        let res = MpvEngine::probe_video_height(
+            "http://127.0.0.1:1/nonexistent.mkv",
+            Duration::from_millis(400),
+        );
+        assert_eq!(res, None);
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "probe_video_height took too long: {:?}",
+            start.elapsed()
+        );
     }
 }

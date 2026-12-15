@@ -1,5 +1,6 @@
 use chrono::{Duration, Utc};
 use rusqlite::params;
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
 use crate::ai::{MovieEnding, MovieEndingRequest};
@@ -720,24 +721,33 @@ pub async fn get_movie_details(
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeProviderResult {
+    pub height: Option<i32>,
+    pub category: Option<String>,
+}
+
 #[tauri::command]
 pub async fn probe_stream_provider_quality(
     state: State<'_, AppState>,
     provider_id: i64,
-) -> Result<Option<i32>, String> {
+) -> Result<ProbeProviderResult, String> {
     let Some(provider) = state
         .db
         .get_stream_provider_by_id(provider_id)
         .map_err(|e| e.to_string())?
     else {
-        return Ok(None);
+        return Ok(ProbeProviderResult {
+            height: None,
+            category: None,
+        });
     };
 
-    if let Some(h) = provider.detected_height.filter(|&h| h > 0) {
-        return Ok(Some(h));
-    }
+    let mut height = provider.detected_height.filter(|&h| h > 0);
+    let mut category = provider.category.clone();
 
-    // 1. Fast path: Xtream get_vod_info video metadata
+    // 1. Fast path: Xtream get_vod_info (video height + true category_id)
     if let Some(sid) = provider.xtream_stream_id {
         if let Ok(Some(pl)) = state.db.get_playlist_by_id(provider.playlist_id) {
             if pl.playlist_type.eq_ignore_ascii_case("xtream") {
@@ -748,11 +758,29 @@ pub async fn probe_stream_provider_quality(
                     )
                     .await
                     {
-                        if let Some(h) = info.video_height.filter(|&h| h > 0) {
-                            let _ = state
+                        if let Some(cid) = info.category_id.as_deref() {
+                            if let Ok(Some(cat_name)) = state
                                 .db
-                                .update_stream_provider_detected_height(provider_id, h);
-                            return Ok(Some(h));
+                                .get_category_name_by_external_id(provider.playlist_id, "MOVIE", cid)
+                            {
+                                let _ = state.db.update_stream_provider_category(
+                                    provider_id,
+                                    &cat_name,
+                                    Some(cid),
+                                );
+                                category = Some(cat_name);
+                            }
+                        }
+                        if height.is_none() {
+                            if let Some(h) = crate::player::mpv::normalize_video_resolution_height(
+                                info.video_width.unwrap_or(0) as i64,
+                                info.video_height.unwrap_or(0) as i64,
+                            ) {
+                                let _ = state
+                                    .db
+                                    .update_stream_provider_detected_height(provider_id, h);
+                                height = Some(h);
+                            }
                         }
                     }
                 }
@@ -760,27 +788,33 @@ pub async fn probe_stream_provider_quality(
         }
     }
 
-    // 2. Fallback: headless libmpv probe on stream URL
-    let url = provider.stream_url.clone();
-    let probed = tokio::task::spawn_blocking(move || {
-        crate::player::mpv::MpvEngine::probe_video_height(
-            &url,
-            std::time::Duration::from_millis(4500),
+    // 2. Fallback: headless libmpv probe on stream URL (demux-w / demux-h)
+    if height.is_none() {
+        let url = provider.stream_url.clone();
+        let probed = tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            tokio::task::spawn_blocking(move || {
+                crate::player::mpv::MpvEngine::probe_video_height(
+                    &url,
+                    std::time::Duration::from_millis(4500),
+                )
+            }),
         )
-    })
-    .await
-    .ok()
-    .flatten()
-    .filter(|&h| h > 0);
+        .await
+        .ok()
+        .and_then(|res| res.ok())
+        .flatten()
+        .filter(|&h| h > 0);
 
-    if let Some(h) = probed {
-        let _ = state
-            .db
-            .update_stream_provider_detected_height(provider_id, h);
-        return Ok(Some(h));
+        if let Some(h) = probed {
+            let _ = state
+                .db
+                .update_stream_provider_detected_height(provider_id, h);
+            height = Some(h);
+        }
     }
 
-    Ok(None)
+    Ok(ProbeProviderResult { height, category })
 }
 
 #[tauri::command]

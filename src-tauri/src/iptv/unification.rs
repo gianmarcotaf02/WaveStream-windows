@@ -25,6 +25,8 @@ pub struct StreamProviderDto {
     pub playlist_id: i64,
     pub stream_url: String,
     pub original_name: String,
+    pub category: Option<String>,
+    pub category_id: Option<String>,
     pub quality: StreamQuality,
     pub resolution: Option<String>,
     pub language: Option<String>,
@@ -180,6 +182,11 @@ impl MovieUnificationService {
                         playlist_id,
                         stream_url: src.stream_url.clone(),
                         original_name: src.raw_name.clone(),
+                        category: Some(
+                            self.name_parser
+                                .normalize_movie_category(src.category.as_deref()),
+                        ),
+                        category_id: src.category_id.clone(),
                         quality: parsed.quality,
                         resolution,
                         language: parsed.language,

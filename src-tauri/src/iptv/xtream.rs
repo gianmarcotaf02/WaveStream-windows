@@ -119,6 +119,7 @@ pub struct XtreamVodInfo {
     pub rating: Option<String>,
     pub backdrop: Option<String>,
     pub youtube_trailer: Option<String>,
+    pub category_id: Option<String>,
     pub video_width: Option<i32>,
     pub video_height: Option<i32>,
 }
@@ -454,7 +455,14 @@ impl XtreamParser {
             .or_else(|| obj.get("movie_data").and_then(|v| v.as_object()))
             .unwrap_or(obj);
 
-        let video_obj = info_obj.get("video").and_then(|v| v.as_object());
+        let movie_data_obj = obj.get("movie_data").and_then(|v| v.as_object());
+        let video_obj = info_obj
+            .get("video")
+            .and_then(|v| v.as_object())
+            .or_else(|| movie_data_obj.and_then(|md| md.get("video")).and_then(|v| v.as_object()));
+        let category_id = movie_data_obj
+            .and_then(|md| opt_non_empty(md, "category_id"))
+            .or_else(|| opt_non_empty(info_obj, "category_id"));
         let video_width = video_obj
             .and_then(|vo| opt_i64(vo, "width"))
             .filter(|&w| w > 0)
@@ -480,6 +488,7 @@ impl XtreamParser {
             backdrop: opt_non_empty(info_obj, "backdrop_path")
                 .or_else(|| opt_non_empty(info_obj, "cover_big")),
             youtube_trailer: opt_non_empty(info_obj, "youtube_trailer"),
+            category_id,
             video_width,
             video_height,
         })
