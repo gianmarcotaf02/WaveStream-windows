@@ -43,6 +43,12 @@ export interface CarouselRowData {
 
 export interface ContinueWatchingItemData {
   watchProgressId: string | number;
+  contentType?: "MOVIE" | "SERIES" | "EPISODE" | string;
+  contentId?: number;
+  seriesId?: number | null;
+  streamUrl?: string | null;
+  tmdbId?: number | null;
+  imdbId?: string | null;
   title: string;
   posterUrl?: string | null;
   backdropUrl?: string | null;
@@ -51,4 +57,5 @@ export interface ContinueWatchingItemData {
   isSeries?: boolean;
   seasonNumber?: number | null;
   episodeNumber?: number | null;
+  isUpNext?: boolean;
 }

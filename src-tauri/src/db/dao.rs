@@ -2230,6 +2230,19 @@ impl Database {
         })
     }
 
+    pub fn delete_watch_progress_for_series(&self, profile_id: i64, series_id: i64) -> Result<()> {
+        self.with_conn(|conn| {
+            conn.execute(
+                "DELETE FROM watch_progress
+                 WHERE profileId = ?1
+                   AND ((contentType = 'SERIES' AND contentId = ?2)
+                     OR (contentType = 'EPISODE' AND seriesId = ?2))",
+                params![profile_id, series_id],
+            )?;
+            Ok(())
+        })
+    }
+
     pub fn upsert_watch_state(&self, ws: &WatchState) -> Result<i64> {
         self.with_conn(|conn| {
             conn.execute(
@@ -3386,6 +3399,28 @@ mod tests {
         assert!(WatchProgress::compute_is_completed(960_000, 1_000_000));
         // <= 6 min remaining -> auto completed
         assert!(WatchProgress::compute_is_completed(6_900_000, 7_200_000));
+
+        // Series + Episode progress removed together by delete_watch_progress_for_series
+        db.upsert_watch_progress(&WatchProgress {
+            id: 0,
+            profile_id: pid,
+            content_type: ContentType::Episode,
+            content_id: 101,
+            series_id: Some(77),
+            season: Some(1),
+            episode: Some(2),
+            position: 45_000,
+            duration: 1_800_000,
+            is_completed: false,
+            last_watched_at: 3000,
+            created_at: 3000,
+        })
+        .unwrap();
+        assert_eq!(db.get_resumable_watch_progress(pid).unwrap().len(), 2);
+        db.delete_watch_progress_for_series(pid, 77).unwrap();
+        let after = db.get_resumable_watch_progress(pid).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].content_id, 2);
     }
 
     #[test]

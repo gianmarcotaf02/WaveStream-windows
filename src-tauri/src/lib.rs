@@ -116,6 +116,7 @@ pub fn run() {
             commands::catalog_cmds::get_history,
             commands::catalog_cmds::delete_history_items,
             commands::catalog_cmds::clear_history,
+            commands::catalog_cmds::remove_from_continue_watching,
             commands::catalog_cmds::mark_watched,
             commands::catalog_cmds::save_watch_progress,
             commands::catalog_cmds::get_watch_progress,

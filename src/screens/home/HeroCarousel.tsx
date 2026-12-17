@@ -4,6 +4,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  EyeOff,
   Film,
   Heart,
   Info,
@@ -31,8 +32,20 @@ import {
 import { getStadiumForTla } from "./serieATeamColors";
 
 export type HeroSlide =
-  | { kind: "movie"; movie: Movie }
-  | { kind: "series"; series: Series }
+  | {
+      kind: "movie";
+      movie: Movie;
+      watchProgress?: WatchProgress | null;
+      isCwDerived?: boolean;
+    }
+  | {
+      kind: "series";
+      series: Series;
+      watchProgress?: WatchProgress | null;
+      resumeSeason?: number | null;
+      resumeEpisode?: number | null;
+      isCwDerived?: boolean;
+    }
   | { kind: "serieA"; match: SerieAMatch };
 
 export function getHeroSlideKey(slide: HeroSlide): string {
@@ -61,6 +74,7 @@ export interface HeroCarouselProps {
   nav: NavProps;
   onToggleFavorite: (slide: HeroSlide) => void;
   onToggleWatched: (slide: HeroSlide) => void;
+  onRemoveFromContinueWatching?: (slide: HeroSlide) => void;
   onOpenListsDialog: (slide: HeroSlide) => void;
   onActiveSlideChange?: (index: number) => void;
   onOpenSerieAMatchCenter?: (match: SerieAMatch) => void;
@@ -78,6 +92,15 @@ function formatRuntime(mins?: number | null): string | null {
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+
+function formatRemainingMinutes(mins: number): string {
+  if (mins <= 0) return "Pochi minuti";
+  if (mins === 1) return "1 min rimasto";
+  if (mins < 60) return `${mins} min rimasti`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h}h ${m}min rimasti` : `${h}h rimaste`;
 }
 
 function formatMatchKickoff(match: SerieAMatch): string {
@@ -113,6 +136,7 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
   nav,
   onToggleFavorite,
   onToggleWatched,
+  onRemoveFromContinueWatching,
   onOpenListsDialog,
   onActiveSlideChange,
   onOpenSerieAMatchCenter,
@@ -399,10 +423,49 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
     const key = `${contentType}_${item.id}`;
     const isFav = favoriteKeys.has(key);
     const isWatched = watchedKeys.has(key);
-    const progress = progressMap.get(key);
-    const hasResume = Boolean(
-      progress && !progress.isCompleted && progress.position > 10
+    const slideProgress =
+      slide.watchProgress ?? (isMovie ? progressMap.get(key) : undefined);
+    const resumeThresholdMs =
+      slideProgress && slideProgress.duration <= 60_000 ? 1 : 15_000;
+    const isInProgress = Boolean(
+      slideProgress &&
+        !slideProgress.isCompleted &&
+        slideProgress.duration > 0 &&
+        slideProgress.position >= resumeThresholdMs
     );
+    const resumeSeason = !isMovie
+      ? (slide.resumeSeason ?? slideProgress?.season ?? null)
+      : null;
+    const resumeEpisode = !isMovie
+      ? (slide.resumeEpisode ?? slideProgress?.episode ?? null)
+      : null;
+    const isNextEpisode =
+      !isInProgress && !isMovie && resumeSeason != null && resumeEpisode != null;
+    const isCWItem = isInProgress || isNextEpisode;
+    const progressRatio =
+      isInProgress && slideProgress
+        ? Math.max(0.05, Math.min(1, slideProgress.position / slideProgress.duration))
+        : 0;
+    const remainingMinutes =
+      isInProgress && slideProgress
+        ? Math.max(
+            0,
+            Math.round((slideProgress.duration - slideProgress.position) / 60_000)
+          )
+        : null;
+    const buttonLabel = isInProgress
+      ? "Riprendi"
+      : isNextEpisode
+        ? "Guarda il successivo"
+        : "Riproduci";
+    const buttonBadge =
+      (isInProgress || isNextEpisode) && resumeSeason != null && resumeEpisode != null
+        ? `S${resumeSeason}E${resumeEpisode}`
+        : !isMovie
+          ? "S1E1"
+          : isInProgress && remainingMinutes != null
+            ? formatRemainingMinutes(remainingMinutes)
+            : null;
 
     const title = movie
       ? movie.tmdbTitle || movie.cleanName || movie.name
@@ -460,11 +523,11 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
             (a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber
           );
           const targetEp =
-            (progress?.season != null && progress?.episode != null
+            (resumeSeason != null && resumeEpisode != null
               ? sorted.find(
                   (e) =>
-                    e.seasonNumber === progress.season &&
-                    e.episodeNumber === progress.episode
+                    e.seasonNumber === resumeSeason &&
+                    e.episodeNumber === resumeEpisode
                 )
               : undefined) ?? sorted[0];
           if (targetEp) {
@@ -701,23 +764,82 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
             onClick={handlePlay}
             className="tv-focus-pill"
             style={{
+              position: "relative",
+              overflow: "hidden",
               display: "inline-flex",
               alignItems: "center",
-              gap: 8,
-              padding: "11px 24px",
-              borderRadius: 9999,
+              justifyContent: "center",
+              minWidth: 148,
+              height: 54,
+              padding: buttonBadge ? "6px 22px" : "0 24px",
+              borderRadius: 12,
               border: "none",
-              background: "#FFFFFF",
-              color: "#04070C",
+              background: isCWItem
+                ? "linear-gradient(90deg, #FFFFFF 0%, rgba(255, 255, 255, 0.92) 100%)"
+                : "linear-gradient(90deg, var(--accent) 0%, var(--accent-dark) 100%)",
+              color: isCWItem ? "#04070C" : "#FFFFFF",
               fontFamily: "var(--font-display)",
               fontSize: 14,
               fontWeight: 700,
               cursor: "pointer",
-              boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+              boxShadow: isCWItem
+                ? "0 8px 24px rgba(0, 0, 0, 0.35)"
+                : "0 8px 24px rgba(var(--accent-rgb), 0.35)",
             }}
           >
-            <Play size={16} fill="#04070C" />
-            <span>{hasResume ? "Riprendi" : "Riproduci"}</span>
+            {isInProgress && progressRatio > 0 && (
+              <span
+                style={{
+                  position: "absolute",
+                  left: 0,
+                  top: 0,
+                  bottom: 0,
+                  width: `${Math.round(progressRatio * 100)}%`,
+                  background: "rgba(var(--accent-rgb), 0.38)",
+                  pointerEvents: "none",
+                }}
+              />
+            )}
+            {buttonBadge ? (
+              <span
+                style={{
+                  position: "relative",
+                  zIndex: 1,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  lineHeight: 1.15,
+                }}
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <Play size={16} fill={isCWItem ? "#04070C" : "#FFFFFF"} />
+                  <span>{buttonLabel}</span>
+                </span>
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 700,
+                    opacity: 0.9,
+                    marginTop: 2,
+                  }}
+                >
+                  {buttonBadge}
+                </span>
+              </span>
+            ) : (
+              <span
+                style={{
+                  position: "relative",
+                  zIndex: 1,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: 8,
+                }}
+              >
+                <Play size={16} fill={isCWItem ? "#04070C" : "#FFFFFF"} />
+                <span>{buttonLabel}</span>
+              </span>
+            )}
           </button>
 
           {trailerKey && (
@@ -773,6 +895,20 @@ export const HeroCarousel: React.FC<HeroCarouselProps> = ({
           >
             <Info size={17} />
           </button>
+
+          {isCWItem && onRemoveFromContinueWatching && (
+            <button
+              type="button"
+              tabIndex={isExiting ? -1 : undefined}
+              title="Rimuovi da Continua a guardare"
+              aria-label="Rimuovi da Continua a guardare"
+              onClick={() => !isExiting && onRemoveFromContinueWatching(slide)}
+              className="tv-focus-pill"
+              style={circularBtnStyle(false)}
+            >
+              <EyeOff size={17} />
+            </button>
+          )}
 
           <button
             type="button"

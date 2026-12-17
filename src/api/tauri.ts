@@ -516,6 +516,27 @@ export interface GenreCarousel {
   series: Series[];
 }
 
+export interface ContinueWatchingItemDto {
+  watchProgressId: number;
+  contentType: ContentType;
+  contentId: number;
+  seriesId: number | null;
+  title: string;
+  posterUrl: string | null;
+  backdropUrl: string | null;
+  streamUrl: string | null;
+  tmdbId: number | null;
+  imdbId: string | null;
+  position: number;
+  duration: number;
+  progressPercent: number;
+  remainingMinutes: number;
+  season: number | null;
+  episode: number | null;
+  lastWatchedAt: number;
+  isUpNext: boolean;
+}
+
 export interface TabDataResponse {
   tab: string;
   profileId: number | null;
@@ -526,6 +547,7 @@ export interface TabDataResponse {
   recommendedMovies: Movie[];
   recommendedSeries: Series[];
   continueWatching: WatchProgress[];
+  continueWatchingItems?: ContinueWatchingItemDto[];
   recentMovies: Movie[];
   recentSeries: Series[];
   favoriteChannels: Channel[];
@@ -943,6 +965,8 @@ export const tauriApi = {
   getHistory: () => invoke<WatchProgress[]>("get_history"),
   deleteHistoryItems: (ids: number[]) => invoke<void>("delete_history_items", { ids }),
   clearHistory: () => invoke<void>("clear_history"),
+  removeFromContinueWatching: (contentType: ContentType, contentId: number) =>
+    invoke<void>("remove_from_continue_watching", { contentType, contentId }),
   markWatched: (
     contentType: ContentType,
     contentId: number,

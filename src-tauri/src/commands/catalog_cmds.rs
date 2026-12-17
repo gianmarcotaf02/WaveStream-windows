@@ -1463,6 +1463,14 @@ pub fn get_history(state: State<'_, AppState>) -> Result<Vec<WatchProgress>, Str
     Ok(filtered)
 }
 
+pub(crate) fn invalidate_home_tab_caches(state: &AppState, profile_id: i64) {
+    for tab in ["HOME", "MOVIES", "SERIES"] {
+        state
+            .content_cache
+            .remove_home_session_data(&format!("tab_data_v2_{tab}_{profile_id}"));
+    }
+}
+
 #[tauri::command]
 pub fn delete_history_items(state: State<'_, AppState>, ids: Vec<i64>) -> Result<(), String> {
     let profile_id = active_profile_id(&state)?;
@@ -1477,7 +1485,9 @@ pub fn delete_history_items(state: State<'_, AppState>, ids: Vec<i64>) -> Result
             }
             Ok(())
         })
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    invalidate_home_tab_caches(&state, profile_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1492,7 +1502,40 @@ pub fn clear_history(state: State<'_, AppState>) -> Result<(), String> {
             )?;
             Ok(())
         })
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    invalidate_home_tab_caches(&state, profile_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remove_from_continue_watching(
+    state: State<'_, AppState>,
+    content_type: ContentType,
+    content_id: i64,
+) -> Result<(), String> {
+    let profile_id = active_profile_id(&state)?;
+    match content_type {
+        ContentType::Movie => {
+            state
+                .db
+                .delete_watch_progress(profile_id, ContentType::Movie, content_id)
+                .map_err(|e| e.to_string())?;
+        }
+        ContentType::Series | ContentType::Episode => {
+            state
+                .db
+                .delete_watch_progress_for_series(profile_id, content_id)
+                .map_err(|e| e.to_string())?;
+        }
+        ContentType::Channel => {
+            state
+                .db
+                .delete_watch_progress(profile_id, ContentType::Channel, content_id)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    invalidate_home_tab_caches(&state, profile_id);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1531,6 +1574,7 @@ pub fn mark_watched(
             .delete_watch_progress(profile_id, content_type, content_id)
             .map_err(|e| e.to_string())?;
     }
+    invalidate_home_tab_caches(&state, profile_id);
     Ok(())
 }
 
@@ -1566,6 +1610,9 @@ pub fn save_watch_progress(
         .db
         .upsert_watch_progress(&wp)
         .map_err(|e| e.to_string())?;
+    if content_type != ContentType::Channel {
+        invalidate_home_tab_caches(&state, profile_id);
+    }
     Ok(WatchProgress { id, ..wp })
 }
 

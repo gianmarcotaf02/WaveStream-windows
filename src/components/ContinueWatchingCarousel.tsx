@@ -1,11 +1,12 @@
 import React, { useRef, useState } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft, ChevronRight, X } from "lucide-react";
 import { ContinueWatchingItemData } from "./types";
 
 export interface ContinueWatchingCarouselProps {
   title?: string;
   items: ContinueWatchingItemData[];
   onItemClick: (item: ContinueWatchingItemData) => void;
+  onRemoveItem?: (item: ContinueWatchingItemData) => void;
   onItemContextMenu?: (
     item: ContinueWatchingItemData,
     e: React.MouseEvent<HTMLButtonElement>
@@ -20,6 +21,7 @@ export const ContinueWatchingCarousel: React.FC<
   title = "Continua a guardare",
   items,
   onItemClick,
+  onRemoveItem,
   onItemContextMenu,
   className = "",
   style,
@@ -103,12 +105,46 @@ export const ContinueWatchingCarousel: React.FC<
               <div
                 key={item.watchProgressId}
                 style={{
+                  position: "relative",
                   width: 160,
                   flexShrink: 0,
                   display: "flex",
                   flexDirection: "column",
                 }}
               >
+                {onRemoveItem && (
+                  <button
+                    type="button"
+                    aria-label="Rimuovi da Continua a guardare"
+                    title="Rimuovi da Continua a guardare"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveItem(item);
+                    }}
+                    className="tv-focus-pill"
+                    style={{
+                      position: "absolute",
+                      top: 6,
+                      left: 6,
+                      zIndex: 6,
+                      width: 22,
+                      height: 22,
+                      borderRadius: "50%",
+                      border: "1px solid rgba(255, 255, 255, 0.22)",
+                      background: "rgba(4, 7, 12, 0.72)",
+                      color: "#FFFFFF",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      padding: 0,
+                      cursor: "pointer",
+                      opacity: hovered ? 1 : 0.65,
+                      transition: "opacity 160ms ease",
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => onItemClick(item)}
@@ -196,47 +232,51 @@ export const ContinueWatchingCarousel: React.FC<
                       </span>
                     )}
 
-                  {/* Remaining minutes badge */}
+                  {/* Remaining minutes / Up Next badge */}
                   <span
                     style={{
                       position: "absolute",
                       right: 6,
-                      bottom: 14,
+                      bottom: item.isUpNext ? 8 : 14,
                       padding: "2px 6px",
                       borderRadius: 4,
-                      backgroundColor: "rgba(0, 0, 0, 0.72)",
+                      backgroundColor: item.isUpNext
+                        ? "var(--accent)"
+                        : "rgba(0, 0, 0, 0.72)",
                       color: "#FFFFFF",
                       fontFamily: "var(--font-body)",
                       fontSize: 10,
-                      fontWeight: 500,
+                      fontWeight: item.isUpNext ? 700 : 500,
                       pointerEvents: "none",
                     }}
                   >
-                    {item.remainingMinutes} min
+                    {item.isUpNext ? "Prossimo" : `${item.remainingMinutes} min`}
                   </span>
 
                   {/* Progress bar */}
-                  <div
-                    style={{
-                      position: "absolute",
-                      left: 6,
-                      right: 6,
-                      bottom: 5,
-                      height: 4,
-                      borderRadius: 2,
-                      backgroundColor: "rgba(255, 255, 255, 0.28)",
-                      overflow: "hidden",
-                      pointerEvents: "none",
-                    }}
-                  >
+                  {!item.isUpNext && (
                     <div
                       style={{
-                        width: `${pct}%`,
-                        height: "100%",
-                        backgroundColor: "var(--accent)",
+                        position: "absolute",
+                        left: 6,
+                        right: 6,
+                        bottom: 5,
+                        height: 4,
+                        borderRadius: 2,
+                        backgroundColor: "rgba(255, 255, 255, 0.28)",
+                        overflow: "hidden",
+                        pointerEvents: "none",
                       }}
-                    />
-                  </div>
+                    >
+                      <div
+                        style={{
+                          width: `${pct}%`,
+                          height: "100%",
+                          backgroundColor: "var(--accent)",
+                        }}
+                      />
+                    </div>
+                  )}
                 </button>
 
                 <span

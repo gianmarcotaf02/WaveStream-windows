@@ -72,6 +72,45 @@ pub struct GenreCarouselDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ContinueWatchingItemDto {
+    pub watch_progress_id: i64,
+    pub content_type: ContentType,
+    pub content_id: i64,
+    pub series_id: Option<i64>,
+    pub title: String,
+    pub poster_url: Option<String>,
+    pub backdrop_url: Option<String>,
+    pub stream_url: Option<String>,
+    pub tmdb_id: Option<i32>,
+    pub imdb_id: Option<String>,
+    pub position: i64,
+    pub duration: i64,
+    pub progress_percent: i32,
+    pub remaining_minutes: i32,
+    pub season: Option<i32>,
+    pub episode: Option<i32>,
+    pub last_watched_at: i64,
+    pub is_up_next: bool,
+}
+
+fn tmdb_img_url(path: Option<&str>, size: &str) -> Option<String> {
+    let raw = path?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    if raw.starts_with("http") {
+        return Some(raw.to_string());
+    }
+    let normalized = if raw.starts_with('/') {
+        raw.to_string()
+    } else {
+        format!("/{raw}")
+    };
+    Some(format!("https://image.tmdb.org/t/p/{size}{normalized}"))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TabDataResponse {
     pub tab: String,
     pub profile_id: Option<i64>,
@@ -82,6 +121,8 @@ pub struct TabDataResponse {
     pub recommended_movies: Vec<Movie>,
     pub recommended_series: Vec<Series>,
     pub continue_watching: Vec<WatchProgress>,
+    #[serde(default)]
+    pub continue_watching_items: Vec<ContinueWatchingItemDto>,
     pub recent_movies: Vec<Movie>,
     pub recent_series: Vec<Series>,
     pub favorite_channels: Vec<Channel>,
@@ -461,43 +502,55 @@ pub async fn get_tab_data(
     if !force && !state.content_cache.is_session_data_stale(&cache_key, TAB_CACHE_TTL_MS) {
         if let Some(cached_val) = state.content_cache.get_home_session_data(&cache_key) {
             if let Ok(mut cached_resp) = serde_json::from_value::<TabDataResponse>(cached_val) {
-                if let Some(pid) = profile_id {
-                    cached_resp.continue_watching = state
+                let cw_fresh = if let Some(pid) = profile_id {
+                    state
                         .db
                         .get_resumable_watch_progress(pid)
-                        .unwrap_or_default();
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let cw_sig = |list: &[WatchProgress]| -> Vec<(i64, ContentType, i64, i64, bool)> {
+                    list.iter()
+                        .map(|w| (w.id, w.content_type, w.content_id, w.position, w.is_completed))
+                        .collect()
+                };
+                let cache_cw_stale = cw_sig(&cw_fresh) != cw_sig(&cached_resp.continue_watching)
+                    || (!cw_fresh.is_empty() && cached_resp.continue_watching_items.is_empty());
+
+                if !cache_cw_stale {
+                    if norm_tab == "HOME" {
+                        let mut matches = state.db.get_serie_a_matches().unwrap_or_default();
+                        matches.retain(|m| is_serie_a_in_hero_window(m, now));
+                        sort_serie_a_hero_matches(&mut matches);
+                        let mut vod_only: Vec<HeroSlideDto> = cached_resp
+                            .hero_items
+                            .into_iter()
+                            .filter(|s| s.kind != "serie_a")
+                            .collect();
+                        let mut merged: Vec<HeroSlideDto> = matches
+                            .into_iter()
+                            .map(|m| HeroSlideDto {
+                                kind: "serie_a".to_string(),
+                                movie: None,
+                                series: None,
+                                serie_a_match: Some(db_match_to_api(m)),
+                                watch_progress: None,
+                                resume_season: None,
+                                resume_episode: None,
+                                is_cw_derived: false,
+                            })
+                            .collect();
+                        merged.append(&mut vod_only);
+                        cached_resp.hero_items = merged;
+                    }
+                    return Ok(cached_resp);
                 }
-                if norm_tab == "HOME" {
-                    let mut matches = state.db.get_serie_a_matches().unwrap_or_default();
-                    matches.retain(|m| is_serie_a_in_hero_window(m, now));
-                    sort_serie_a_hero_matches(&mut matches);
-                    let mut vod_only: Vec<HeroSlideDto> = cached_resp
-                        .hero_items
-                        .into_iter()
-                        .filter(|s| s.kind != "serie_a")
-                        .collect();
-                    let mut merged: Vec<HeroSlideDto> = matches
-                        .into_iter()
-                        .map(|m| HeroSlideDto {
-                            kind: "serie_a".to_string(),
-                            movie: None,
-                            series: None,
-                            serie_a_match: Some(db_match_to_api(m)),
-                            watch_progress: None,
-                            resume_season: None,
-                            resume_episode: None,
-                            is_cw_derived: false,
-                        })
-                        .collect();
-                    merged.append(&mut vod_only);
-                    cached_resp.hero_items = merged;
-                }
-                return Ok(cached_resp);
             }
         }
     }
 
-    let continue_watching = if let Some(pid) = profile_id {
+    let raw_continue_watching = if let Some(pid) = profile_id {
         state
             .db
             .get_resumable_watch_progress(pid)
@@ -505,6 +558,19 @@ pub async fn get_tab_data(
     } else {
         Vec::new()
     };
+
+    // Deduplicate per series (keep most recently watched episode)
+    let mut seen_cw_series_dedup: HashSet<i64> = HashSet::new();
+    let mut continue_watching: Vec<WatchProgress> = Vec::with_capacity(raw_continue_watching.len());
+    for wp in raw_continue_watching {
+        if wp.content_type == ContentType::Series || wp.content_type == ContentType::Episode {
+            let sid = wp.series_id.unwrap_or(wp.content_id);
+            if !seen_cw_series_dedup.insert(sid) {
+                continue;
+            }
+        }
+        continue_watching.push(wp);
+    }
 
     let all_progress: Vec<WatchProgress> = if let Some(pid) = profile_id {
         state
@@ -1039,6 +1105,148 @@ pub async fn get_tab_data(
         }
     }
 
+    // Costruzione continue_watching_items arricchiti (Film, Serie in corso + Prossimo episodio)
+    let mut continue_watching_items: Vec<ContinueWatchingItemDto> = Vec::new();
+    let mut cw_series_seen: HashSet<i64> = HashSet::new();
+    for wp in &continue_watching {
+        if wp.duration <= 0 {
+            continue;
+        }
+        let pct = ((wp.position as f64 / wp.duration as f64) * 100.0)
+            .round()
+            .clamp(2.0, 99.0) as i32;
+        let rem_mins = ((wp.duration - wp.position).max(0) as f64 / 60_000.0).round() as i32;
+
+        if wp.content_type == ContentType::Movie {
+            let owned_movie;
+            let m_opt = if let Some(&m) = movie_map.get(&wp.content_id) {
+                Some(m)
+            } else {
+                owned_movie = state.db.get_movie_by_id(wp.content_id).ok().flatten();
+                owned_movie.as_ref()
+            };
+            if let Some(m) = m_opt {
+                continue_watching_items.push(ContinueWatchingItemDto {
+                    watch_progress_id: wp.id,
+                    content_type: ContentType::Movie,
+                    content_id: m.id,
+                    series_id: None,
+                    title: m
+                        .tmdb_title
+                        .clone()
+                        .or_else(|| m.clean_name.clone())
+                        .unwrap_or_else(|| m.name.clone()),
+                    poster_url: tmdb_img_url(m.tmdb_poster_path.as_deref(), "w500")
+                        .or_else(|| m.logo_url.clone()),
+                    backdrop_url: tmdb_img_url(m.tmdb_backdrop_path.as_deref(), "w780")
+                        .or_else(|| m.xtream_backdrop_url.clone()),
+                    stream_url: Some(m.stream_url.clone()),
+                    tmdb_id: m.tmdb_id,
+                    imdb_id: m.tmdb_imdb_id.clone(),
+                    position: wp.position,
+                    duration: wp.duration,
+                    progress_percent: pct,
+                    remaining_minutes: rem_mins.max(1),
+                    season: None,
+                    episode: None,
+                    last_watched_at: wp.last_watched_at,
+                    is_up_next: false,
+                });
+            }
+        } else if wp.content_type == ContentType::Series || wp.content_type == ContentType::Episode {
+            let sid = wp.series_id.unwrap_or(wp.content_id);
+            cw_series_seen.insert(sid);
+            let owned_series;
+            let s_opt = if let Some(&sr) = series_map.get(&sid) {
+                Some(sr)
+            } else {
+                owned_series = state.db.get_series_by_id(sid).ok().flatten();
+                owned_series.as_ref()
+            };
+            if let Some(sr) = s_opt {
+                continue_watching_items.push(ContinueWatchingItemDto {
+                    watch_progress_id: wp.id,
+                    content_type: ContentType::Series,
+                    content_id: sid,
+                    series_id: Some(sid),
+                    title: sr
+                        .tmdb_name
+                        .clone()
+                        .unwrap_or_else(|| sr.name.clone()),
+                    poster_url: tmdb_img_url(sr.tmdb_poster_path.as_deref(), "w500")
+                        .or_else(|| sr.logo_url.clone()),
+                    backdrop_url: tmdb_img_url(sr.tmdb_backdrop_path.as_deref(), "w780")
+                        .or_else(|| sr.xtream_backdrop_url.clone()),
+                    stream_url: None,
+                    tmdb_id: sr.tmdb_id,
+                    imdb_id: sr.tmdb_imdb_id.clone(),
+                    position: wp.position,
+                    duration: wp.duration,
+                    progress_percent: pct,
+                    remaining_minutes: rem_mins.max(1),
+                    season: wp.season,
+                    episode: wp.episode,
+                    last_watched_at: wp.last_watched_at,
+                    is_up_next: false,
+                });
+            }
+        }
+    }
+
+    // Aggiungi anche serie con ultimo episodio completato e prossimo episodio disponibile (Up Next)
+    let mut up_next_candidates: Vec<&WatchProgress> = progress_by_series
+        .values()
+        .filter(|wp| wp.is_completed)
+        .collect();
+    up_next_candidates.sort_by(|a, b| b.last_watched_at.cmp(&a.last_watched_at));
+    for wp in up_next_candidates {
+        let sid = wp.series_id.unwrap_or(wp.content_id);
+        if cw_series_seen.contains(&sid) {
+            continue;
+        }
+        let owned_series;
+        let s_opt = if let Some(&sr) = series_map.get(&sid) {
+            Some(sr)
+        } else {
+            owned_series = state.db.get_series_by_id(sid).ok().flatten();
+            owned_series.as_ref()
+        };
+        if let Some(sr) = s_opt {
+            let eps = state.db.get_episodes_by_series(sid).unwrap_or_default();
+            if let Some((next_s, next_e)) =
+                find_next_episode(&eps, wp.season.unwrap_or(1), wp.episode.unwrap_or(1))
+            {
+                cw_series_seen.insert(sid);
+                continue_watching_items.push(ContinueWatchingItemDto {
+                    watch_progress_id: -sid,
+                    content_type: ContentType::Series,
+                    content_id: sid,
+                    series_id: Some(sid),
+                    title: sr
+                        .tmdb_name
+                        .clone()
+                        .unwrap_or_else(|| sr.name.clone()),
+                    poster_url: tmdb_img_url(sr.tmdb_poster_path.as_deref(), "w500")
+                        .or_else(|| sr.logo_url.clone()),
+                    backdrop_url: tmdb_img_url(sr.tmdb_backdrop_path.as_deref(), "w780")
+                        .or_else(|| sr.xtream_backdrop_url.clone()),
+                    stream_url: None,
+                    tmdb_id: sr.tmdb_id,
+                    imdb_id: sr.tmdb_imdb_id.clone(),
+                    position: 0,
+                    duration: 0,
+                    progress_percent: 0,
+                    remaining_minutes: 0,
+                    season: Some(next_s),
+                    episode: Some(next_e),
+                    last_watched_at: wp.last_watched_at,
+                    is_up_next: true,
+                });
+            }
+        }
+    }
+    continue_watching_items.sort_by(|a, b| b.last_watched_at.cmp(&a.last_watched_at));
+
     let watched_series_ids: Vec<i64> = watched_series_set.into_iter().collect();
     let resp = TabDataResponse {
         tab: norm_tab,
@@ -1050,6 +1258,7 @@ pub async fn get_tab_data(
         recommended_movies,
         recommended_series,
         continue_watching,
+        continue_watching_items,
         recent_movies,
         recent_series,
         favorite_channels,

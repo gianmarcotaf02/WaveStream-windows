@@ -173,7 +173,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
 
   const homeData = tabCache[activeBackendTab] ?? tabCache.HOME ?? null;
 
-  const loadAllData = useCallback(async () => {
+  const loadAllData = useCallback(async (force = false) => {
     try {
       const [
         prefs,
@@ -186,7 +186,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
       ] = await Promise.all([
         tauriApi.getPrefs(),
         tauriApi.getProfiles(),
-        tauriApi.getTabData(activeBackendTab, false),
+        tauriApi.getTabData(activeBackendTab, force),
         tauriApi.getFavorites(),
         tauriApi.getFavoriteCategories().catch(() => [] as FavoriteCategory[]),
         tauriApi.getHistory(),
@@ -338,16 +338,50 @@ export const MainScreen: React.FC<MainScreenProps> = ({
       if (s.kind === "serie_a" && s.serieAMatch) {
         slides.push({ kind: "serieA", match: s.serieAMatch });
       } else if (s.kind === "movie" && s.movie) {
-        slides.push({ kind: "movie", movie: s.movie });
+        slides.push({
+          kind: "movie",
+          movie: s.movie,
+          watchProgress: s.watchProgress,
+          isCwDerived: s.isCwDerived,
+        });
       } else if (s.kind === "series" && s.series) {
-        slides.push({ kind: "series", series: s.series });
+        slides.push({
+          kind: "series",
+          series: s.series,
+          watchProgress: s.watchProgress,
+          resumeSeason: s.resumeSeason,
+          resumeEpisode: s.resumeEpisode,
+          isCwDerived: s.isCwDerived,
+        });
       }
     }
     return slides;
   }, [homeData?.heroItems]);
 
-  // Continue Watching items
+  // Continue Watching items (dal backend arricchito, con fallback su mappe locali)
   const continueWatchingItems: ContinueWatchingItemData[] = useMemo(() => {
+    const enriched = homeData?.continueWatchingItems;
+    if (enriched && enriched.length > 0) {
+      return enriched.map((dto) => ({
+        watchProgressId: dto.watchProgressId,
+        contentType: dto.contentType,
+        contentId: dto.contentId,
+        seriesId: dto.seriesId,
+        streamUrl: dto.streamUrl,
+        tmdbId: dto.tmdbId,
+        imdbId: dto.imdbId,
+        title: dto.title,
+        posterUrl: dto.posterUrl,
+        backdropUrl: dto.backdropUrl,
+        progressPercent: dto.progressPercent,
+        remainingMinutes: dto.remainingMinutes,
+        isSeries:
+          dto.contentType === "SERIES" || dto.contentType === "EPISODE",
+        seasonNumber: dto.season,
+        episodeNumber: dto.episode,
+        isUpNext: dto.isUpNext,
+      }));
+    }
     const list = homeData?.continueWatching ?? [];
     return list
       .filter((wp) => !wp.isCompleted && wp.duration > 0)
@@ -364,6 +398,11 @@ export const MainScreen: React.FC<MainScreenProps> = ({
           const m = movieMap.get(wp.contentId);
           return {
             watchProgressId: wp.id,
+            contentType: "MOVIE",
+            contentId: wp.contentId,
+            streamUrl: m?.streamUrl ?? null,
+            tmdbId: m?.tmdbId ?? null,
+            imdbId: m?.tmdbImdbId ?? null,
             title: m ? m.tmdbTitle || m.cleanName || m.name : `Film #${wp.contentId}`,
             posterUrl: m ? tmdbPoster(m.tmdbPosterPath) || m.logoUrl : null,
             backdropUrl: m ? tmdbBackdrop(m.tmdbBackdropPath) : null,
@@ -376,6 +415,11 @@ export const MainScreen: React.FC<MainScreenProps> = ({
         const s = seriesMap.get(sId);
         return {
           watchProgressId: wp.id,
+          contentType: "SERIES",
+          contentId: sId,
+          seriesId: sId,
+          tmdbId: s?.tmdbId ?? null,
+          imdbId: s?.tmdbImdbId ?? null,
           title: s ? s.tmdbName || s.name : `Serie #${sId}`,
           posterUrl: s ? tmdbPoster(s.tmdbPosterPath) || s.logoUrl : null,
           backdropUrl: s ? tmdbBackdrop(s.tmdbBackdropPath) : null,
@@ -386,7 +430,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
           episodeNumber: wp.episode,
         };
       });
-  }, [homeData?.continueWatching, movieMap, seriesMap]);
+  }, [homeData?.continueWatchingItems, homeData?.continueWatching, movieMap, seriesMap]);
 
   // Top 10 Movies & Series reali da trendingMovies / trendingSeries
   const top10Movies = useMemo(() => {
@@ -459,39 +503,104 @@ export const MainScreen: React.FC<MainScreenProps> = ({
     }
   };
 
-  const handleContinueClick = (cw: ContinueWatchingItemData) => {
+  const handleContinueClick = async (cw: ContinueWatchingItemData) => {
     const wp = (homeData?.continueWatching ?? []).find(
       (w) => w.id === cw.watchProgressId
     );
-    if (!wp) return;
-    if (wp.contentType === "MOVIE") {
-      const m = movieMap.get(wp.contentId);
-      if (m) {
+    const isMovieItem =
+      cw.contentType === "MOVIE" || (!cw.isSeries && wp?.contentType === "MOVIE");
+    if (isMovieItem) {
+      const mId = cw.contentId ?? wp?.contentId;
+      if (!mId) return;
+      const m = movieMap.get(mId);
+      const streamUrl = cw.streamUrl ?? m?.streamUrl;
+      if (streamUrl) {
         nav.navigate({
           name: "player",
           contentType: "MOVIE",
-          contentId: m.id,
-          streamUrl: m.streamUrl,
-          title: m.tmdbTitle || m.cleanName || m.name,
-          posterUrl: tmdbPoster(m.tmdbPosterPath) || m.logoUrl,
-          backdropUrl: tmdbBackdrop(m.tmdbBackdropPath),
-          tmdbId: m.tmdbId,
-          imdbId: m.tmdbImdbId,
+          contentId: mId,
+          streamUrl,
+          title: cw.title,
+          posterUrl: cw.posterUrl ?? (m ? tmdbPoster(m.tmdbPosterPath) || m.logoUrl : null),
+          backdropUrl: cw.backdropUrl ?? (m ? tmdbBackdrop(m.tmdbBackdropPath) : null),
+          tmdbId: cw.tmdbId ?? m?.tmdbId,
+          imdbId: cw.imdbId ?? m?.tmdbImdbId,
         });
       } else {
         nav.navigate({
           name: "details",
           contentType: "MOVIE",
-          contentId: wp.contentId,
+          contentId: mId,
+          tmdbId: cw.tmdbId ?? undefined,
         });
       }
-    } else {
-      nav.navigate({
-        name: "details",
-        contentType: "SERIES",
-        contentId: wp.seriesId ?? wp.contentId,
-      });
+      return;
     }
+
+    const sId = cw.seriesId ?? cw.contentId ?? wp?.seriesId ?? wp?.contentId;
+    if (!sId) return;
+    const season = cw.seasonNumber ?? wp?.season ?? null;
+    const episode = cw.episodeNumber ?? wp?.episode ?? null;
+    try {
+      const eps = await tauriApi.getSeriesEpisodes(sId);
+      const sorted = [...eps].sort(
+        (a, b) => a.seasonNumber - b.seasonNumber || a.episodeNumber - b.episodeNumber
+      );
+      const targetEp =
+        (season != null && episode != null
+          ? sorted.find(
+              (e) => e.seasonNumber === season && e.episodeNumber === episode
+            )
+          : undefined) ?? sorted[0];
+      if (targetEp) {
+        const s = seriesMap.get(sId);
+        nav.navigate({
+          name: "player",
+          contentType: "EPISODE",
+          contentId: targetEp.id,
+          streamUrl: targetEp.streamUrl,
+          title: cw.title,
+          subtitle: targetEp.tmdbName || targetEp.name,
+          seriesId: sId,
+          season: targetEp.seasonNumber,
+          episode: targetEp.episodeNumber,
+          posterUrl: cw.posterUrl ?? (s ? tmdbPoster(s.tmdbPosterPath) || s.logoUrl : null),
+          backdropUrl: cw.backdropUrl ?? (s ? tmdbBackdrop(s.tmdbBackdropPath) : null),
+          tmdbId: cw.tmdbId ?? s?.tmdbId,
+          imdbId: cw.imdbId ?? s?.tmdbImdbId,
+        });
+        return;
+      }
+    } catch {
+      // Fallback to details
+    }
+    nav.navigate({
+      name: "details",
+      contentType: "SERIES",
+      contentId: sId,
+      tmdbId: cw.tmdbId ?? undefined,
+    });
+  };
+
+  const handleRemoveContinueItem = async (cw: ContinueWatchingItemData) => {
+    const isMovieItem = cw.contentType === "MOVIE" || !cw.isSeries;
+    const cType = isMovieItem ? "MOVIE" : "SERIES";
+    const cId = isMovieItem
+      ? (cw.contentId ?? 0)
+      : (cw.seriesId ?? cw.contentId ?? 0);
+    if (!cId) return;
+    await tauriApi.removeFromContinueWatching(cType, cId);
+    await loadAllData(true);
+  };
+
+  const handleRemoveFromContinueWatchingHero = async (slide: HeroSlide) => {
+    if (slide.kind === "serieA") return;
+    if (slide.kind === "movie") {
+      await tauriApi.removeFromContinueWatching("MOVIE", slide.movie.id);
+    } else {
+      await tauriApi.removeFromContinueWatching("SERIES", slide.series.id);
+    }
+    await loadAllData(true);
   };
 
   const handleToggleFavoriteHero = async (slide: HeroSlide) => {
@@ -527,8 +636,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
     const key = `${contentType}_${item.id}`;
     const nextWatched = !watchedKeys.has(key);
     await tauriApi.markWatched(contentType, item.id, nextWatched);
-    const hist = await tauriApi.getHistory();
-    setHistory(hist);
+    await loadAllData(true);
   };
 
   const handleSaveGroup = async (e: React.FormEvent) => {
@@ -726,6 +834,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                 nav={nav}
                 onToggleFavorite={handleToggleFavoriteHero}
                 onToggleWatched={handleToggleWatchedHero}
+                onRemoveFromContinueWatching={handleRemoveFromContinueWatchingHero}
                 onOpenListsDialog={(slide) => setAddToListTarget(slide)}
                 onActiveSlideChange={setHeroSlideIndex}
                 onOpenSerieAMatchCenter={setSelectedSerieAMatch}
@@ -744,6 +853,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                 <ContinueWatchingCarousel
                   items={continueWatchingItems}
                   onItemClick={handleContinueClick}
+                  onRemoveItem={handleRemoveContinueItem}
                 />
 
                 {top10Movies.length > 0 && (
@@ -809,6 +919,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                 <ContinueWatchingCarousel
                   items={continueWatchingItems.filter((i) => !i.isSeries)}
                   onItemClick={handleContinueClick}
+                  onRemoveItem={handleRemoveContinueItem}
                 />
 
                 {top10Movies.length > 0 && (
@@ -888,6 +999,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                 <ContinueWatchingCarousel
                   items={continueWatchingItems.filter((i) => i.isSeries)}
                   onItemClick={handleContinueClick}
+                  onRemoveItem={handleRemoveContinueItem}
                 />
 
                 {top10Series.length > 0 && (
