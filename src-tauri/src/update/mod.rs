@@ -267,9 +267,15 @@ impl WindowsUpdateManager {
             ));
         }
         let args = build_installer_args(has_desktop_shortcut());
-        std::process::Command::new(installer_path)
-            .args(args)
-            .spawn()?;
+        let mut cmd = std::process::Command::new(installer_path);
+        cmd.args(args);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        cmd.spawn()?;
         Ok(())
     }
 }
@@ -284,9 +290,9 @@ fn has_desktop_shortcut() -> bool {
 
 fn build_installer_args(keep_desktop_shortcut: bool) -> Vec<&'static str> {
     if keep_desktop_shortcut {
-        vec!["/P", "/UPDATE", "/R"]
+        vec!["/S", "/UPDATE", "/R"]
     } else {
-        vec!["/P", "/UPDATE", "/R", "/NS"]
+        vec!["/S", "/UPDATE", "/R", "/NS"]
     }
 }
 
@@ -324,9 +330,9 @@ mod tests {
     #[test]
     fn test_installer_args_preserve_desktop_shortcut_choice() {
         let with_shortcut = build_installer_args(true);
-        assert_eq!(with_shortcut, vec!["/P", "/UPDATE", "/R"]);
+        assert_eq!(with_shortcut, vec!["/S", "/UPDATE", "/R"]);
 
         let without_shortcut = build_installer_args(false);
-        assert_eq!(without_shortcut, vec!["/P", "/UPDATE", "/R", "/NS"]);
+        assert_eq!(without_shortcut, vec!["/S", "/UPDATE", "/R", "/NS"]);
     }
 }

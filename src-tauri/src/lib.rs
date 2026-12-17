@@ -35,6 +35,19 @@ pub fn run() {
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             app.manage(paths);
             app.manage(state);
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_always_on_top(true);
+                let _ = window.set_focus();
+                let win_clone = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(250));
+                    let _ = win_clone.unminimize();
+                    let _ = win_clone.set_focus();
+                    let _ = win_clone.set_always_on_top(false);
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {

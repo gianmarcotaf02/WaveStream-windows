@@ -4379,7 +4379,7 @@ dependencies = [
 
 [[package]]
 name = "wavestream-windows"
-version = "1.0.19"
+version = "1.0.20"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
