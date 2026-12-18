@@ -444,6 +444,10 @@ export interface SerieATabellino {
   home_players: LineupPlayer[];
   away_players: LineupPlayer[];
   lineups_confirmed: boolean;
+  home_score?: number | null;
+  away_score?: number | null;
+  status?: string | null;
+  display_clock?: string | null;
 }
 
 export interface PlayerSnapshot {

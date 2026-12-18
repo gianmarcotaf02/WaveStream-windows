@@ -753,6 +753,7 @@ export const LiveScreen: React.FC<NavProps & { initialCategory?: string | null }
       title: channel.name,
       subtitle: activeProg?.title ?? channel.category ?? null,
       logoUrl: channel.logoUrl,
+      category: channel.category ?? null,
     });
   };
 

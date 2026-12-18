@@ -1,3 +1,5 @@
+import type { SerieAMatch } from "../api/tauri";
+
 export type MainTab =
   | "HOME"
   | "MOVIES"
@@ -47,6 +49,8 @@ export type Route =
       plot?: string | null;
       imdbId?: string | null;
       tmdbId?: number | null;
+      category?: string | null;
+      serieAMatch?: SerieAMatch | null;
     };
 
 export interface NavProps {

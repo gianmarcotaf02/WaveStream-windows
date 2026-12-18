@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Play, X } from "lucide-react";
+import { Play, Search, X } from "lucide-react";
 import {
   Channel,
   LineupPlayer,
@@ -28,14 +28,18 @@ export const SerieAMatchCenterDialog: React.FC<
   SerieAMatchCenterDialogProps
 > = ({ match, nav, onClose }) => {
   const [selectedTab, setSelectedTab] = useState<MatchTab>("CANALI");
+  const [channelSearch, setChannelSearch] = useState("");
   const [channels, setChannels] = useState<Channel[]>([]);
   const [channelsLoading, setChannelsLoading] = useState(true);
   const [tabellino, setTabellino] = useState<SerieATabellino | null>(null);
   const [tabellinoLoading, setTabellinoLoading] = useState(true);
   const [tabellinoError, setTabellinoError] = useState(false);
 
-  const isLive = isSerieALive(match.status);
-  const hasScore = match.home_score != null && match.away_score != null;
+  const effectiveStatus = tabellino?.status ?? match.status;
+  const effectiveHomeScore = tabellino?.home_score ?? match.home_score;
+  const effectiveAwayScore = tabellino?.away_score ?? match.away_score;
+  const isLive = isSerieALive(effectiveStatus);
+  const hasScore = effectiveHomeScore != null && effectiveAwayScore != null;
   const homeShort =
     match.home_team?.short_name || match.home_team?.name || "Casa";
   const awayShort =
@@ -53,6 +57,7 @@ export const SerieAMatchCenterDialog: React.FC<
   }, [onClose]);
 
   useEffect(() => {
+    setChannelSearch("");
     let active = true;
     setChannelsLoading(true);
     tauriApi
@@ -77,6 +82,7 @@ export const SerieAMatchCenterDialog: React.FC<
   }, [match.id, match.home_team?.name, match.away_team?.name, homeShort, awayShort]);
 
   useEffect(() => {
+    setChannelSearch("");
     let active = true;
     setTabellinoLoading(true);
     setTabellinoError(false);
@@ -104,9 +110,17 @@ export const SerieAMatchCenterDialog: React.FC<
   }, [match.id, match.utc_date_millis, homeShort, awayShort]);
 
   const groupedChannels = useMemo(() => {
+    const q = channelSearch.trim().toLowerCase();
     const map = new Map<string, Channel[]>();
     for (const ch of channels) {
       const cat = ch.category?.trim() || "DAZN";
+      if (
+        q &&
+        !ch.name.toLowerCase().includes(q) &&
+        !cat.toLowerCase().includes(q)
+      ) {
+        continue;
+      }
       const list = map.get(cat) ?? [];
       list.push(ch);
       map.set(cat, list);
@@ -115,7 +129,7 @@ export const SerieAMatchCenterDialog: React.FC<
       category,
       channels: [...list].sort((a, b) => a.name.localeCompare(b.name)),
     }));
-  }, [channels]);
+  }, [channels, channelSearch]);
 
   const handleChannelClick = (ch: Channel) => {
     onClose();
@@ -126,6 +140,8 @@ export const SerieAMatchCenterDialog: React.FC<
       streamUrl: ch.streamUrl,
       title: ch.name,
       posterUrl: ch.logoUrl,
+      category: ch.category ?? null,
+      serieAMatch: match,
     });
   };
 
@@ -218,8 +234,24 @@ export const SerieAMatchCenterDialog: React.FC<
               />
               <div>
                 {isLive && (
-                  <div style={{ marginBottom: 4 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
                     <SerieAMatchLiveBadge />
+                    {tabellino?.display_clock && (
+                      <span
+                        style={{
+                          padding: "3px 9px",
+                          borderRadius: 9999,
+                          background: "rgba(255, 255, 255, 0.14)",
+                          border: "1px solid rgba(255, 255, 255, 0.22)",
+                          color: "#FFFFFF",
+                          fontSize: 11.5,
+                          fontWeight: 800,
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        {tabellino.display_clock}
+                      </span>
+                    )}
                   </div>
                 )}
                 <div
@@ -256,8 +288,8 @@ export const SerieAMatchCenterDialog: React.FC<
                   </h2>
                   {hasScore && (
                     <SerieAScoreChip
-                      homeScore={match.home_score!}
-                      awayScore={match.away_score!}
+                      homeScore={effectiveHomeScore!}
+                      awayScore={effectiveAwayScore!}
                       isLive={isLive}
                     />
                   )}
@@ -294,45 +326,100 @@ export const SerieAMatchCenterDialog: React.FC<
           style={{
             display: "flex",
             alignItems: "center",
-            gap: 8,
+            justifyContent: "space-between",
+            gap: 12,
             padding: "12px 24px",
             borderBottom: "1px solid var(--surface-border)",
           }}
         >
-          {(
-            [
-              { id: "CANALI", label: "Canali" },
-              { id: "TABELLINO", label: "Tabellino" },
-              { id: "FORMAZIONI", label: "Formazioni" },
-            ] as const
-          ).map((tab) => {
-            const active = selectedTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setSelectedTab(tab.id)}
-                className="tv-focus"
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {(
+              [
+                { id: "CANALI", label: "Canali" },
+                { id: "TABELLINO", label: "Tabellino" },
+                { id: "FORMAZIONI", label: "Formazioni" },
+              ] as const
+            ).map((tab) => {
+              const active = selectedTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSelectedTab(tab.id)}
+                  className="tv-focus"
+                  style={{
+                    padding: "8px 18px",
+                    borderRadius: 9999,
+                    border: active
+                      ? "1px solid var(--accent-light)"
+                      : "1px solid var(--surface-border)",
+                    background: active
+                      ? "rgba(var(--accent-rgb), 0.28)"
+                      : "rgba(255, 255, 255, 0.05)",
+                    color: active ? "#FFFFFF" : "var(--text-secondary)",
+                    fontFamily: "var(--font-body)",
+                    fontSize: 13,
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {selectedTab === "CANALI" && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                width: 260,
+                padding: "7px 12px",
+                borderRadius: 9999,
+                background: "rgba(255, 255, 255, 0.06)",
+                border: "1px solid var(--surface-border)",
+              }}
+            >
+              <Search size={14} style={{ color: "var(--text-secondary)", flexShrink: 0 }} />
+              <input
+                type="text"
+                className="search-input"
+                value={channelSearch}
+                onChange={(e) => setChannelSearch(e.target.value)}
+                placeholder="Cerca canale o categoria..."
+                aria-label="Cerca canale o categoria"
                 style={{
-                  padding: "8px 18px",
-                  borderRadius: 9999,
-                  border: active
-                    ? "1px solid var(--accent-light)"
-                    : "1px solid var(--surface-border)",
-                  background: active
-                    ? "rgba(var(--accent-rgb), 0.28)"
-                    : "rgba(255, 255, 255, 0.05)",
-                  color: active ? "#FFFFFF" : "var(--text-secondary)",
+                  flex: 1,
+                  minWidth: 0,
+                  border: "none",
+                  outline: "none",
+                  background: "transparent",
+                  color: "#FFFFFF",
                   fontFamily: "var(--font-body)",
-                  fontSize: 13,
-                  fontWeight: 700,
-                  cursor: "pointer",
+                  fontSize: 12.5,
                 }}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+              />
+              {channelSearch && (
+                <button
+                  type="button"
+                  onClick={() => setChannelSearch("")}
+                  aria-label="Pulisci ricerca"
+                  style={{
+                    border: "none",
+                    background: "transparent",
+                    color: "var(--text-secondary)",
+                    display: "inline-flex",
+                    padding: 2,
+                    cursor: "pointer",
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Tab Content */}
@@ -347,6 +434,7 @@ export const SerieAMatchCenterDialog: React.FC<
             <ChannelsTab
               loading={channelsLoading}
               grouped={groupedChannels}
+              searchQuery={channelSearch}
               onSelect={handleChannelClick}
             />
           )}
@@ -377,17 +465,21 @@ export const SerieAMatchCenterDialog: React.FC<
 const ChannelsTab: React.FC<{
   loading: boolean;
   grouped: { category: string; channels: Channel[] }[];
+  searchQuery: string;
   onSelect: (ch: Channel) => void;
-}> = ({ loading, grouped, onSelect }) => {
+}> = ({ loading, grouped, searchQuery, onSelect }) => {
   if (loading) {
     return (
       <div style={centerMessageStyle}>Ricerca canali in corso...</div>
     );
   }
   if (grouped.length === 0) {
+    const q = searchQuery.trim();
     return (
       <div style={centerMessageStyle}>
-        Nessun canale trovato per questa partita nella tua playlist
+        {q
+          ? `Nessun canale o categoria corrisponde a "${q}"`
+          : "Nessun canale trovato per questa partita nella tua playlist"}
       </div>
     );
   }

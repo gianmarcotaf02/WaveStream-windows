@@ -475,6 +475,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
           streamUrl: ch.streamUrl,
           title: ch.name,
           logoUrl: ch.logoUrl,
+          category: ch.category ?? null,
         });
       } else {
         nav.navigate({ name: "live" });
@@ -1360,6 +1361,7 @@ export const MainScreen: React.FC<MainScreenProps> = ({
                                   streamUrl: match.streamUrl,
                                   title: match.name,
                                   logoUrl: match.logoUrl,
+                                  category: match.category ?? null,
                                 });
                               } else {
                                 nav.navigate({ name: "live" });

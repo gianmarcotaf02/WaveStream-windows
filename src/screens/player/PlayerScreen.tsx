@@ -10,6 +10,7 @@ import {
   FastForward,
   Gauge,
   Languages,
+  LayoutGrid,
   ListVideo,
   Maximize2,
   Minimize2,
@@ -28,6 +29,7 @@ import {
 import { GlassDialog, GlassSurface, WaveForm, WindowTitleBar } from "../../components";
 import { updateLastLiveReturnChannel } from "../live/LiveScreen";
 import {
+  Category,
   Channel,
   ContentType,
   Episode,
@@ -35,9 +37,16 @@ import {
   MediaTrack,
   PlayerSnapshot,
   SegmentType,
+  SerieAMatch,
+  SerieATabellino,
   SubtitleResult,
   tauriApi,
 } from "../../api/tauri";
+import {
+  isSerieALive,
+  SerieAMatchHeroBackdrop,
+  SerieAMatchLiveBadge,
+} from "../home/SerieAMatchHeroBackdrop";
 import { NavProps, Route } from "../../navigation/routes";
 
 export type PlayerRouteParams = Extract<Route, { name: "player" }>;
@@ -126,6 +135,8 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
   const initialPlot = route?.plot ?? props.plot ?? null;
   const initialImdbId = route?.imdbId ?? props.imdbId ?? null;
   const initialTmdbId = route?.tmdbId ?? props.tmdbId ?? null;
+  const initialCategory = route?.category ?? props.category ?? null;
+  const initialSerieAMatch = route?.serieAMatch ?? props.serieAMatch ?? null;
 
   // Active stream state (allows in-place live zapping)
   const [activeMedia, setActiveMedia] = useState({
@@ -144,6 +155,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     plot: initialPlot,
     imdbId: initialImdbId,
     tmdbId: initialTmdbId,
+    category: initialCategory,
   });
 
   useEffect(() => {
@@ -163,6 +175,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
       plot: initialPlot,
       imdbId: initialImdbId,
       tmdbId: initialTmdbId,
+      category: initialCategory,
     });
   }, [initialStreamUrl, initialContentId, initialContentType]);
 
@@ -182,7 +195,19 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
   >(null);
   const [showLiveMiniPanel, setShowLiveMiniPanel] = useState<boolean>(false);
   const [liveChannels, setLiveChannels] = useState<Channel[]>([]);
+  const [zapChannels, setZapChannels] = useState<Channel[]>([]);
+  const [liveChannelsLoading, setLiveChannelsLoading] = useState<boolean>(false);
+  const [liveCategories, setLiveCategories] = useState<Category[]>([]);
+  const [miniCategory, setMiniCategory] = useState<string | null>(initialCategory);
+  const [miniCategoryView, setMiniCategoryView] = useState<"CHANNELS" | "CATEGORIES">("CHANNELS");
   const [liveSearch, setLiveSearch] = useState<string>("");
+  const [liveMatch, setLiveMatch] = useState<SerieAMatch | null>(initialSerieAMatch);
+  const [matchChannels, setMatchChannels] = useState<Channel[]>([]);
+  const [matchChannelsLoading, setMatchChannelsLoading] = useState<boolean>(false);
+  const [matchTabellino, setMatchTabellino] = useState<SerieATabellino | null>(null);
+  const [miniPanelTab, setMiniPanelTab] = useState<"MATCH" | "ALL">(
+    initialSerieAMatch ? "MATCH" : "ALL"
+  );
 
   // Sleep timer
   const [sleepMinutes, setSleepMinutes] = useState<number>(0);
@@ -416,14 +441,216 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     };
   }, [activeMedia.seriesId]);
 
-  // Load live channels when LiveMiniPanel is opened
+  // Load Live TV categories when LiveMiniPanel is opened
   useEffect(() => {
-    if (!showLiveMiniPanel || liveChannels.length > 0) return;
+    if (!showLiveMiniPanel) return;
+    if (!miniCategory && activeMedia.category) {
+      setMiniCategory(activeMedia.category);
+    }
+    if (liveCategories.length > 0) return;
+    let active = true;
     tauriApi
-      .getChannels(undefined, undefined, 1000, 0)
-      .then((chs) => setLiveChannels(chs.filter((c) => !c.isHidden)))
+      .getCategories("LIVE_TV")
+      .then((cats) => {
+        if (!active) return;
+        const visible = cats.filter((c) => !c.isHidden);
+        setLiveCategories(visible);
+        setMiniCategory((cur) => {
+          if (cur) return cur;
+          if (activeMedia.category && visible.some((c) => c.name === activeMedia.category)) {
+            return activeMedia.category;
+          }
+          return visible[0]?.name ?? null;
+        });
+      })
       .catch(() => {});
-  }, [showLiveMiniPanel, liveChannels.length]);
+    return () => {
+      active = false;
+    };
+  }, [showLiveMiniPanel, liveCategories.length, activeMedia.category, miniCategory]);
+
+  // Load channels of the active miniCategory
+  useEffect(() => {
+    if (
+      !showLiveMiniPanel ||
+      miniCategoryView !== "CHANNELS" ||
+      (liveMatch && miniPanelTab === "MATCH")
+    ) {
+      return;
+    }
+    let active = true;
+    setLiveChannelsLoading(true);
+    tauriApi
+      .getChannels(undefined, miniCategory ?? undefined, 500, 0)
+      .then((chs) => {
+        if (active) setLiveChannels(chs.filter((c) => !c.isHidden));
+      })
+      .catch(() => {
+        if (active) setLiveChannels([]);
+      })
+      .finally(() => {
+        if (active) setLiveChannelsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [showLiveMiniPanel, miniCategory, miniCategoryView, liveMatch, miniPanelTab]);
+
+  // Sync liveMatch & miniCategory when route changes
+  useEffect(() => {
+    setLiveMatch(initialSerieAMatch);
+    setMiniCategory(initialCategory);
+    setMiniCategoryView("CHANNELS");
+    setMatchChannels([]);
+    setMatchTabellino(null);
+    setMiniPanelTab(initialSerieAMatch ? "MATCH" : "ALL");
+  }, [initialSerieAMatch?.id, initialCategory]);
+
+  // Preload zapping channel list on mount when playing Live TV
+  useEffect(() => {
+    if (!isLive) {
+      setZapChannels([]);
+      return;
+    }
+    let active = true;
+    if (liveMatch) {
+      if (matchChannels.length === 0) {
+        const homeShort =
+          liveMatch.home_team?.short_name || liveMatch.home_team?.name || "Casa";
+        const awayShort =
+          liveMatch.away_team?.short_name || liveMatch.away_team?.name || "Ospite";
+        tauriApi
+          .getSerieAMatchChannels({
+            homeName: liveMatch.home_team?.name || homeShort,
+            homeShortName: homeShort,
+            awayName: liveMatch.away_team?.name || awayShort,
+            awayShortName: awayShort,
+          })
+          .then((list) => {
+            if (active && list.length > 0) setMatchChannels(list);
+          })
+          .catch(() => {});
+      }
+      return () => {
+        active = false;
+      };
+    }
+
+    tauriApi
+      .getChannels(undefined, activeMedia.category ?? undefined, 500, 0)
+      .then((chs) => {
+        if (active) setZapChannels(chs.filter((c) => !c.isHidden));
+      })
+      .catch(() => {
+        if (active) setZapChannels([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isLive, activeMedia.category, liveMatch?.id]);
+
+  // In-place Live Zapping
+  const handleZapChannel = useCallback((ch: Channel) => {
+    updateLastLiveReturnChannel(ch.id, ch.category);
+    setActiveMedia((prev) => ({
+      ...prev,
+      contentType: "CHANNEL",
+      contentId: ch.id,
+      streamUrl: ch.streamUrl,
+      title: ch.name,
+      subtitle: ch.category,
+      logoUrl: ch.logoUrl,
+      category: ch.category ?? prev.category,
+    }));
+  }, []);
+
+  const activeZapList = useMemo(
+    () => (liveMatch && matchChannels.length > 0 ? matchChannels : zapChannels),
+    [liveMatch, matchChannels, zapChannels]
+  );
+
+  const activeZapIndex = useMemo(
+    () => activeZapList.findIndex((c) => c.id === activeMedia.contentId),
+    [activeZapList, activeMedia.contentId]
+  );
+
+  const prevChannel =
+    activeZapList.length > 1 && activeZapIndex >= 0
+      ? activeZapList[(activeZapIndex - 1 + activeZapList.length) % activeZapList.length]
+      : null;
+
+  const nextChannel =
+    activeZapList.length > 1 && activeZapIndex >= 0
+      ? activeZapList[(activeZapIndex + 1) % activeZapList.length]
+      : null;
+
+  // Load Match Center channels when LiveMiniPanel opens with an active Serie A match
+  useEffect(() => {
+    if (!showLiveMiniPanel || !liveMatch || matchChannels.length > 0) return;
+    let active = true;
+    const homeShort =
+      liveMatch.home_team?.short_name || liveMatch.home_team?.name || "Casa";
+    const awayShort =
+      liveMatch.away_team?.short_name || liveMatch.away_team?.name || "Ospite";
+    setMatchChannelsLoading(true);
+    tauriApi
+      .getSerieAMatchChannels({
+        homeName: liveMatch.home_team?.name || homeShort,
+        homeShortName: homeShort,
+        awayName: liveMatch.away_team?.name || awayShort,
+        awayShortName: awayShort,
+      })
+      .then((list) => {
+        if (active) setMatchChannels(list);
+      })
+      .catch(() => {
+        if (active) setMatchChannels([]);
+      })
+      .finally(() => {
+        if (active) setMatchChannelsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [showLiveMiniPanel, liveMatch?.id, matchChannels.length]);
+
+  // Poll real-time score & scorers every 30s while LiveMiniPanel is open with a match
+  useEffect(() => {
+    if (!showLiveMiniPanel || !liveMatch) return;
+    let active = true;
+    const homeShort =
+      liveMatch.home_team?.short_name || liveMatch.home_team?.name || "Casa";
+    const awayShort =
+      liveMatch.away_team?.short_name || liveMatch.away_team?.name || "Ospite";
+
+    const refreshMatchData = () => {
+      tauriApi
+        .getSerieAMatches()
+        .then((matches) => {
+          if (!active) return;
+          const updated = matches.find((m) => m.id === liveMatch.id);
+          if (updated) setLiveMatch(updated);
+        })
+        .catch(() => {});
+      tauriApi
+        .getSerieATabellino({
+          homeShortName: homeShort,
+          awayShortName: awayShort,
+          utcDateMillis: liveMatch.utc_date_millis,
+        })
+        .then((res) => {
+          if (active && res) setMatchTabellino(res);
+        })
+        .catch(() => {});
+    };
+
+    refreshMatchData();
+    const timer = window.setInterval(refreshMatchData, 20_000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [showLiveMiniPanel, liveMatch?.id]);
 
   // Sync playerSetBounds with ResizeObserver & LiveMiniPanel state
   useEffect(() => {
@@ -537,6 +764,19 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
       setControlsVisible(false);
     }, delayMs);
   }, [snapshot.paused, openMenu, osDialogOpen, showLiveMiniPanel, stillWatchingOpen]);
+
+  const handleStepChannel = useCallback(
+    (delta: -1 | 1) => {
+      if (activeZapList.length <= 1 || activeZapIndex < 0) return;
+      const nextIdx =
+        (activeZapIndex + delta + activeZapList.length) % activeZapList.length;
+      const target = activeZapList[nextIdx];
+      handleZapChannel(target);
+      scheduleAutoHide();
+      showToast(`${nextIdx + 1}/${activeZapList.length} · ${target.name}`);
+    },
+    [activeZapList, activeZapIndex, handleZapChannel, scheduleAutoHide, showToast]
+  );
 
   useEffect(() => {
     scheduleAutoHide();
@@ -774,6 +1014,20 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
           e.preventDefault();
           toggleFullscreen();
           break;
+        case "PageUp":
+        case "ChannelUp":
+          if (isLive && !showLiveMiniPanel && !osDialogOpen) {
+            e.preventDefault();
+            handleStepChannel(1);
+          }
+          break;
+        case "PageDown":
+        case "ChannelDown":
+          if (isLive && !showLiveMiniPanel && !osDialogOpen) {
+            e.preventDefault();
+            handleStepChannel(-1);
+          }
+          break;
         case "Escape":
           e.preventDefault();
           if (osDialogOpen) {
@@ -807,6 +1061,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     showLiveMiniPanel,
     controlsVisible,
     goBack,
+    handleStepChannel,
   ]);
 
   // Seekbar mouse drag
@@ -924,18 +1179,16 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
     }
   };
 
-  // In-place Live Zapping
-  const handleZapChannel = (ch: Channel) => {
-    updateLastLiveReturnChannel(ch.id, ch.category);
-    setActiveMedia((prev) => ({
-      ...prev,
-      contentType: "CHANNEL",
-      contentId: ch.id,
-      streamUrl: ch.streamUrl,
-      title: ch.name,
-      subtitle: ch.category,
-      logoUrl: ch.logoUrl,
-    }));
+  const stepMiniCategory = (delta: -1 | 1) => {
+    if (liveCategories.length === 0) return;
+    const idx = liveCategories.findIndex((c) => c.name === miniCategory);
+    const nextIdx =
+      idx === -1
+        ? 0
+        : (idx + delta + liveCategories.length) % liveCategories.length;
+    setMiniCategory(liveCategories[nextIdx].name);
+    setMiniCategoryView("CHANNELS");
+    setLiveSearch("");
   };
 
   const audioTracks = useMemo(
@@ -962,11 +1215,32 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
 
   const filteredMiniChannels = useMemo(() => {
     const q = liveSearch.trim().toLowerCase();
-    if (!q) return liveChannels.slice(0, 120);
-    return liveChannels
-      .filter((c) => c.name.toLowerCase().includes(q))
-      .slice(0, 120);
+    if (!q) return liveChannels;
+    return liveChannels.filter((c) => c.name.toLowerCase().includes(q));
   }, [liveChannels, liveSearch]);
+
+  const filteredMiniCategories = useMemo(() => {
+    const q = liveSearch.trim().toLowerCase();
+    if (!q) return liveCategories;
+    return liveCategories.filter((c) => c.name.toLowerCase().includes(q));
+  }, [liveCategories, liveSearch]);
+
+  const filteredMatchChannels = useMemo(() => {
+    const q = liveSearch.trim().toLowerCase();
+    if (!q) return matchChannels;
+    return matchChannels.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        (c.category ?? "").toLowerCase().includes(q)
+    );
+  }, [matchChannels, liveSearch]);
+
+  const matchGoalSummary = useMemo(() => {
+    if (!matchTabellino?.incidents?.length) return [];
+    return matchTabellino.incidents
+      .filter((inc) => inc.incident_type.toLowerCase().includes("goal"))
+      .slice(-4);
+  }, [matchTabellino]);
 
   return (
     <div
@@ -1549,6 +1823,122 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
           </div>
         )}
 
+        {/* Live Channel Zapping Indicator Strip */}
+        {isLive && prevChannel && nextChannel && !showLiveMiniPanel && (
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              marginBottom: 12,
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => handleStepChannel(-1)}
+              className="tv-focus-pill"
+              title={`Canale precedente: ${prevChannel.name}`}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "5px 11px",
+                borderRadius: 999,
+                background: "rgba(12, 22, 34, 0.76)",
+                border: "1px solid rgba(255, 255, 255, 0.14)",
+                color: "var(--text-secondary)",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+                backdropFilter: "blur(12px)",
+                minWidth: 0,
+                maxWidth: 220,
+              }}
+            >
+              <ChevronLeft size={14} style={{ flexShrink: 0 }} />
+              <span
+                style={{
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {prevChannel.name}
+              </span>
+            </button>
+
+            <div
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 8,
+                padding: "5px 12px",
+                borderRadius: 999,
+                background: "rgba(12, 22, 34, 0.82)",
+                border: "1px solid rgba(var(--accent-rgb), 0.45)",
+                color: "#FFFFFF",
+                fontSize: 12,
+                fontWeight: 700,
+                fontVariantNumeric: "tabular-nums",
+                backdropFilter: "blur(12px)",
+                flexShrink: 0,
+              }}
+            >
+              <span>
+                {activeZapIndex + 1} / {activeZapList.length}
+              </span>
+              <span style={{ opacity: 0.45 }}>·</span>
+              <span
+                style={{
+                  maxWidth: 160,
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  color: "var(--text-secondary)",
+                  fontWeight: 600,
+                }}
+              >
+                {liveMatch ? "Match Center" : activeMedia.category || "Live"}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleStepChannel(1)}
+              className="tv-focus-pill"
+              title={`Canale successivo: ${nextChannel.name}`}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: 6,
+                padding: "5px 11px",
+                borderRadius: 999,
+                background: "rgba(12, 22, 34, 0.76)",
+                border: "1px solid rgba(255, 255, 255, 0.14)",
+                color: "var(--text-secondary)",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+                backdropFilter: "blur(12px)",
+                minWidth: 0,
+                maxWidth: 220,
+              }}
+            >
+              <span
+                style={{
+                  whiteSpace: "nowrap",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                }}
+              >
+                {nextChannel.name}
+              </span>
+              <ChevronRight size={14} style={{ flexShrink: 0 }} />
+            </button>
+          </div>
+        )}
+
         {/* Controls Row: Left Transport + Right Glass Capsule */}
         <div
           style={{
@@ -1597,6 +1987,33 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
                 >
                   <Rewind size={15} />
                   -10s
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleStepChannel(-1)}
+                  disabled={!prevChannel}
+                  className="tv-focus-pill"
+                  style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: "50%",
+                    background: "rgba(12, 22, 34, 0.78)",
+                    border: "1px solid rgba(255, 255, 255, 0.16)",
+                    color: prevChannel ? "#FFFFFF" : "var(--text-disabled)",
+                    backdropFilter: "blur(14px)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: prevChannel ? "pointer" : "default",
+                  }}
+                  title={
+                    prevChannel
+                      ? `Canale precedente: ${prevChannel.name}`
+                      : "Canale precedente"
+                  }
+                  aria-label="Canale precedente"
+                >
+                  <SkipBack size={16} />
                 </button>
               </>
             ) : (
@@ -1652,6 +2069,33 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
 
             {isLive ? (
               <>
+                <button
+                  type="button"
+                  onClick={() => handleStepChannel(1)}
+                  disabled={!nextChannel}
+                  className="tv-focus-pill"
+                  style={{
+                    width: 38,
+                    height: 38,
+                    borderRadius: "50%",
+                    background: "rgba(12, 22, 34, 0.78)",
+                    border: "1px solid rgba(255, 255, 255, 0.16)",
+                    color: nextChannel ? "#FFFFFF" : "var(--text-disabled)",
+                    backdropFilter: "blur(14px)",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: nextChannel ? "pointer" : "default",
+                  }}
+                  title={
+                    nextChannel
+                      ? `Canale successivo: ${nextChannel.name}`
+                      : "Canale successivo"
+                  }
+                  aria-label="Canale successivo"
+                >
+                  <SkipForward size={16} />
+                </button>
                 <button
                   type="button"
                   onClick={() => sendCmd("timeshift_live", true)}
@@ -1998,7 +2442,7 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
         <aside
           style={{
             position: "absolute",
-            top: 0,
+            top: 38,
             right: 0,
             bottom: 0,
             width: "58%",
@@ -2017,34 +2461,444 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
+              gap: 10,
             }}
           >
-            <h2
-              style={{
-                margin: 0,
-                fontFamily: "var(--font-display)",
-                fontSize: 18,
-                fontWeight: 700,
-              }}
-            >
-              Canali Live (Zapping)
-            </h2>
-            <button
-              type="button"
-              onClick={() => setShowLiveMiniPanel(false)}
-              className="glass-card tv-focus-pill"
-              style={{
-                width: 34,
-                height: 34,
-                borderRadius: 10,
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              <X size={16} />
-            </button>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              {(!liveMatch || miniPanelTab === "ALL") &&
+              miniCategoryView === "CHANNELS" ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLiveSearch("");
+                    setMiniCategoryView("CATEGORIES");
+                  }}
+                  className="glass-card tv-focus-pill"
+                  title="Torna alle categorie Live"
+                  style={{
+                    height: 34,
+                    padding: "0 11px",
+                    borderRadius: 10,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: 6,
+                    fontSize: 12.5,
+                    fontWeight: 700,
+                    color: "#FFFFFF",
+                    flexShrink: 0,
+                  }}
+                >
+                  <ArrowLeft size={14} />
+                  <LayoutGrid size={14} />
+                  <span>Categorie</span>
+                </button>
+              ) : (
+                <h2
+                  style={{
+                    margin: 0,
+                    fontFamily: "var(--font-display)",
+                    fontSize: 18,
+                    fontWeight: 700,
+                  }}
+                >
+                  {liveMatch && miniPanelTab === "MATCH"
+                    ? "Match Center"
+                    : "Categorie Live"}
+                </h2>
+              )}
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+              {(!liveMatch || miniPanelTab === "ALL") &&
+                miniCategoryView === "CHANNELS" &&
+                liveCategories.length > 0 && (
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                      padding: "3px 4px",
+                      borderRadius: 10,
+                      background: "rgba(255, 255, 255, 0.06)",
+                      border: "1px solid var(--surface-border)",
+                      minWidth: 0,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => stepMiniCategory(-1)}
+                      className="tv-focus-pill"
+                      title="Categoria precedente"
+                      aria-label="Categoria precedente"
+                      style={{
+                        width: 26,
+                        height: 26,
+                        borderRadius: 7,
+                        border: "none",
+                        background: "transparent",
+                        color: "var(--text-primary)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <ChevronLeft size={15} />
+                    </button>
+                    <span
+                      title={miniCategory || "Tutti i canali"}
+                      style={{
+                        maxWidth: 190,
+                        padding: "0 6px",
+                        fontFamily: "var(--font-display)",
+                        fontSize: 12.5,
+                        fontWeight: 700,
+                        color: "#FFFFFF",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                      }}
+                    >
+                      {miniCategory || "Tutti i canali"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => stepMiniCategory(1)}
+                      className="tv-focus-pill"
+                      title="Categoria successiva"
+                      aria-label="Categoria successiva"
+                      style={{
+                        width: 26,
+                        height: 26,
+                        borderRadius: 7,
+                        border: "none",
+                        background: "transparent",
+                        color: "var(--text-primary)",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "pointer",
+                        flexShrink: 0,
+                      }}
+                    >
+                      <ChevronRight size={15} />
+                    </button>
+                  </div>
+                )}
+
+              <button
+                type="button"
+                onClick={() => setShowLiveMiniPanel(false)}
+                className="glass-card tv-focus-pill"
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 10,
+                  display: "inline-flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
+                <X size={16} />
+              </button>
+            </div>
           </div>
+
+          {liveMatch && (() => {
+            const effectiveStatus = matchTabellino?.status ?? liveMatch.status;
+            const effectiveHomeScore =
+              matchTabellino?.home_score ?? liveMatch.home_score;
+            const effectiveAwayScore =
+              matchTabellino?.away_score ?? liveMatch.away_score;
+            const matchIsLive = isSerieALive(effectiveStatus);
+            const hasScore =
+              effectiveHomeScore != null && effectiveAwayScore != null;
+            const clockLabel = matchTabellino?.display_clock ?? null;
+            const homeShort =
+              liveMatch.home_team?.short_name ||
+              liveMatch.home_team?.name ||
+              "Casa";
+            const awayShort =
+              liveMatch.away_team?.short_name ||
+              liveMatch.away_team?.name ||
+              "Ospite";
+            const kickoffTime = (() => {
+              try {
+                return new Date(
+                  liveMatch.utc_date_millis || liveMatch.utc_date
+                ).toLocaleTimeString("it-IT", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                });
+              } catch {
+                return "";
+              }
+            })();
+
+            return (
+              <div
+                style={{
+                  position: "relative",
+                  borderRadius: 14,
+                  overflow: "hidden",
+                  border: "1px solid var(--surface-border-strong)",
+                  flexShrink: 0,
+                }}
+              >
+                <div style={{ position: "absolute", inset: 0, opacity: 0.45 }}>
+                  <SerieAMatchHeroBackdrop match={liveMatch} />
+                </div>
+                <div
+                  style={{
+                    position: "relative",
+                    zIndex: 1,
+                    background: "rgba(6, 14, 22, 0.72)",
+                    backdropFilter: "blur(8px)",
+                    padding: "12px 14px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 10,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      {matchIsLive ? (
+                        <>
+                          <SerieAMatchLiveBadge />
+                          {clockLabel && (
+                            <span
+                              style={{
+                                padding: "3px 9px",
+                                borderRadius: 9999,
+                                background: "rgba(255, 255, 255, 0.14)",
+                                border: "1px solid rgba(255, 255, 255, 0.22)",
+                                color: "#FFFFFF",
+                                fontSize: 11.5,
+                                fontWeight: 800,
+                                fontVariantNumeric: "tabular-nums",
+                              }}
+                            >
+                              {clockLabel}
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        <span
+                          style={{
+                            padding: "3px 9px",
+                            borderRadius: 9999,
+                            background: "rgba(255, 255, 255, 0.12)",
+                            color: "var(--text-primary)",
+                            fontSize: 11,
+                            fontWeight: 700,
+                          }}
+                        >
+                          {effectiveStatus === "FINISHED"
+                            ? clockLabel || "Terminata"
+                            : kickoffTime || "In programma"}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        color: "var(--text-secondary)",
+                      }}
+                    >
+                      Serie A
+                      {liveMatch.matchday != null
+                        ? ` · Giornata ${liveMatch.matchday}`
+                        : ""}
+                    </span>
+                  </div>
+
+                  <div
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: 10,
+                    }}
+                  >
+                    <div
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 8,
+                      }}
+                    >
+                      {liveMatch.home_team?.crest && (
+                        <img
+                          src={liveMatch.home_team.crest}
+                          alt=""
+                          style={{
+                            width: 28,
+                            height: 28,
+                            objectFit: "contain",
+                            flexShrink: 0,
+                          }}
+                        />
+                      )}
+                      <span
+                        style={{
+                          fontFamily: "var(--font-display)",
+                          fontSize: 14,
+                          fontWeight: 700,
+                          color: "#FFFFFF",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {homeShort}
+                      </span>
+                    </div>
+
+                    <div
+                      style={{
+                        padding: "4px 12px",
+                        borderRadius: 10,
+                        background: "rgba(255, 255, 255, 0.10)",
+                        border: "1px solid rgba(255, 255, 255, 0.16)",
+                        fontFamily: "var(--font-display)",
+                        fontSize: 20,
+                        fontWeight: 800,
+                        fontVariantNumeric: "tabular-nums",
+                        color: "#FFFFFF",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {hasScore
+                        ? `${effectiveHomeScore} - ${effectiveAwayScore}`
+                        : "vs"}
+                    </div>
+
+                    <div
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "flex-end",
+                        gap: 8,
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontFamily: "var(--font-display)",
+                          fontSize: 14,
+                          fontWeight: 700,
+                          color: "#FFFFFF",
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                          textAlign: "right",
+                        }}
+                      >
+                        {awayShort}
+                      </span>
+                      {liveMatch.away_team?.crest && (
+                        <img
+                          src={liveMatch.away_team.crest}
+                          alt=""
+                          style={{
+                            width: 28,
+                            height: 28,
+                            objectFit: "contain",
+                            flexShrink: 0,
+                          }}
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  {matchGoalSummary.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexWrap: "wrap",
+                        gap: "4px 10px",
+                        fontSize: 11,
+                        color: "var(--text-secondary)",
+                        borderTop: "1px solid rgba(255, 255, 255, 0.10)",
+                        paddingTop: 6,
+                      }}
+                    >
+                      {matchGoalSummary.map((inc, idx) => (
+                        <span key={`${inc.time ?? idx}-${inc.player ?? idx}`}>
+                          {inc.time != null ? `${inc.time}' ` : ""}
+                          {inc.player || inc.text || "Gol"}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
+          {liveMatch && (
+            <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
+              <button
+                type="button"
+                onClick={() => setMiniPanelTab("MATCH")}
+                className="tv-focus-pill"
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: 9999,
+                  border:
+                    miniPanelTab === "MATCH"
+                      ? "1px solid var(--accent-light)"
+                      : "1px solid var(--surface-border)",
+                  background:
+                    miniPanelTab === "MATCH"
+                      ? "rgba(var(--accent-rgb), 0.28)"
+                      : "rgba(255, 255, 255, 0.06)",
+                  color: "#FFFFFF",
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                Match Center ({matchChannels.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setMiniPanelTab("ALL")}
+                className="tv-focus-pill"
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: 9999,
+                  border:
+                    miniPanelTab === "ALL"
+                      ? "1px solid var(--accent-light)"
+                      : "1px solid var(--surface-border)",
+                  background:
+                    miniPanelTab === "ALL"
+                      ? "rgba(var(--accent-rgb), 0.28)"
+                      : "rgba(255, 255, 255, 0.06)",
+                  color: "#FFFFFF",
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                Canali Live
+              </button>
+            </div>
+          )}
 
           <div
             style={{
@@ -2063,7 +2917,12 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
               className="search-input"
               value={liveSearch}
               onChange={(e) => setLiveSearch(e.target.value)}
-              placeholder="Cerca canale..."
+              placeholder={
+                (!liveMatch || miniPanelTab === "ALL") &&
+                miniCategoryView === "CATEGORIES"
+                  ? "Cerca categoria..."
+                  : "Cerca canale..."
+              }
               style={{
                 flex: 1,
                 border: "none",
@@ -2085,81 +2944,321 @@ export const PlayerScreen: React.FC<PlayerScreenProps> = (props) => {
               alignContent: "start",
             }}
           >
-            {filteredMiniChannels.map((ch) => {
-              const isCurrent = ch.id === activeMedia.contentId;
-              return (
-                <button
-                  key={ch.id}
-                  type="button"
-                  onClick={() => handleZapChannel(ch)}
-                  className="glass-card tv-focus-pill"
+            {liveMatch && miniPanelTab === "MATCH" ? (
+              matchChannelsLoading ? (
+                <div
                   style={{
-                    padding: 10,
-                    borderRadius: 12,
-                    border: isCurrent
-                      ? "1.5px solid var(--accent)"
-                      : "1px solid transparent",
-                    background: isCurrent
-                      ? "rgba(var(--accent-rgb), 0.22)"
-                      : "rgba(255, 255, 255, 0.06)",
-                    display: "flex",
-                    alignItems: "center",
-                    gap: 10,
-                    textAlign: "left",
+                    gridColumn: "1 / -1",
+                    padding: "24px 8px",
+                    textAlign: "center",
+                    fontSize: 13,
+                    color: "var(--text-secondary)",
                   }}
                 >
-                  <div
-                    style={{
-                      width: 36,
-                      height: 36,
-                      borderRadius: 8,
-                      background: "rgba(255, 255, 255, 0.06)",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      overflow: "hidden",
-                      flexShrink: 0,
-                    }}
-                  >
-                    {ch.logoUrl ? (
-                      <img
-                        src={ch.logoUrl}
-                        alt=""
-                        style={{ width: "100%", height: "100%", objectFit: "contain" }}
-                      />
-                    ) : (
-                      <Radio size={14} style={{ color: "var(--text-tertiary)" }} />
-                    )}
-                  </div>
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div
+                  Ricerca canali della partita...
+                </div>
+              ) : filteredMatchChannels.length === 0 ? (
+                <div
+                  style={{
+                    gridColumn: "1 / -1",
+                    padding: "24px 8px",
+                    textAlign: "center",
+                    fontSize: 13,
+                    color: "var(--text-secondary)",
+                  }}
+                >
+                  Nessun canale trovato per questa partita
+                </div>
+              ) : (
+                filteredMatchChannels.map((ch) => {
+                  const isCurrent = ch.id === activeMedia.contentId;
+                  return (
+                    <button
+                      key={`mc-${ch.id}`}
+                      type="button"
+                      onClick={() => handleZapChannel(ch)}
+                      className="glass-card tv-focus-pill"
                       style={{
-                        fontSize: 13,
-                        fontWeight: 600,
-                        whiteSpace: "nowrap",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
+                        padding: 10,
+                        borderRadius: 12,
+                        border: isCurrent
+                          ? "1.5px solid var(--accent)"
+                          : "1px solid transparent",
+                        background: isCurrent
+                          ? "rgba(var(--accent-rgb), 0.22)"
+                          : "rgba(255, 255, 255, 0.06)",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 10,
+                        textAlign: "left",
                       }}
                     >
-                      {ch.name}
-                    </div>
-                    {ch.category && (
                       <div
                         style={{
-                          fontSize: 11,
-                          color: "var(--text-tertiary)",
+                          width: 36,
+                          height: 36,
+                          borderRadius: 8,
+                          background: "rgba(255, 255, 255, 0.06)",
+                          display: "flex",
+                          alignItems: "center",
+                          justifyContent: "center",
+                          overflow: "hidden",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {ch.logoUrl ? (
+                          <img
+                            src={ch.logoUrl}
+                            alt=""
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              objectFit: "contain",
+                            }}
+                          />
+                        ) : (
+                          <Radio
+                            size={14}
+                            style={{ color: "var(--text-tertiary)" }}
+                          />
+                        )}
+                      </div>
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 600,
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {ch.name}
+                        </div>
+                        {ch.category && (
+                          <div
+                            style={{
+                              fontSize: 11,
+                              color: "var(--text-tertiary)",
+                              whiteSpace: "nowrap",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                            }}
+                          >
+                            {ch.category}
+                          </div>
+                        )}
+                      </div>
+                      {isCurrent && (
+                        <span
+                          style={{
+                            padding: "2px 7px",
+                            borderRadius: 9999,
+                            background: "var(--accent)",
+                            color: "#FFFFFF",
+                            fontSize: 10,
+                            fontWeight: 700,
+                            flexShrink: 0,
+                          }}
+                        >
+                          In onda
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )
+            ) : miniCategoryView === "CATEGORIES" ? (
+              filteredMiniCategories.length === 0 ? (
+                <div
+                  style={{
+                    gridColumn: "1 / -1",
+                    padding: "24px 8px",
+                    textAlign: "center",
+                    fontSize: 13,
+                    color: "var(--text-secondary)",
+                  }}
+                >
+                  Nessuna categoria trovata
+                </div>
+              ) : (
+                filteredMiniCategories.map((cat) => {
+                  const isActiveCat = cat.name === miniCategory;
+                  return (
+                    <button
+                      key={`mcat-${cat.id}`}
+                      type="button"
+                      onClick={() => {
+                        setMiniCategory(cat.name);
+                        setLiveSearch("");
+                        setMiniCategoryView("CHANNELS");
+                      }}
+                      className="glass-card tv-focus-pill"
+                      style={{
+                        padding: "12px 14px",
+                        borderRadius: 12,
+                        border: isActiveCat
+                          ? "1.5px solid var(--accent)"
+                          : "1px solid transparent",
+                        background: isActiveCat
+                          ? "rgba(var(--accent-rgb), 0.22)"
+                          : "rgba(255, 255, 255, 0.06)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 10,
+                        textAlign: "left",
+                      }}
+                    >
+                      <span
+                        style={{
+                          fontSize: 13,
+                          fontWeight: 600,
+                          color: "#FFFFFF",
                           whiteSpace: "nowrap",
                           overflow: "hidden",
                           textOverflow: "ellipsis",
                         }}
                       >
-                        {ch.category}
+                        {cat.name}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          fontWeight: 600,
+                          color: "var(--text-tertiary)",
+                          flexShrink: 0,
+                        }}
+                      >
+                        {cat.itemCount}
+                      </span>
+                    </button>
+                  );
+                })
+              )
+            ) : liveChannelsLoading ? (
+              <div
+                style={{
+                  gridColumn: "1 / -1",
+                  padding: "24px 8px",
+                  textAlign: "center",
+                  fontSize: 13,
+                  color: "var(--text-secondary)",
+                }}
+              >
+                Caricamento canali...
+              </div>
+            ) : filteredMiniChannels.length === 0 ? (
+              <div
+                style={{
+                  gridColumn: "1 / -1",
+                  padding: "24px 8px",
+                  textAlign: "center",
+                  fontSize: 13,
+                  color: "var(--text-secondary)",
+                }}
+              >
+                Nessun canale in questa categoria
+              </div>
+            ) : (
+              filteredMiniChannels.map((ch) => {
+                const isCurrent = ch.id === activeMedia.contentId;
+                return (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    onClick={() => handleZapChannel(ch)}
+                    className="glass-card tv-focus-pill"
+                    style={{
+                      padding: 10,
+                      borderRadius: 12,
+                      border: isCurrent
+                        ? "1.5px solid var(--accent)"
+                        : "1px solid transparent",
+                      background: isCurrent
+                        ? "rgba(var(--accent-rgb), 0.22)"
+                        : "rgba(255, 255, 255, 0.06)",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      textAlign: "left",
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: 36,
+                        height: 36,
+                        borderRadius: 8,
+                        background: "rgba(255, 255, 255, 0.06)",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        overflow: "hidden",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {ch.logoUrl ? (
+                        <img
+                          src={ch.logoUrl}
+                          alt=""
+                          style={{
+                            width: "100%",
+                            height: "100%",
+                            objectFit: "contain",
+                          }}
+                        />
+                      ) : (
+                        <Radio
+                          size={14}
+                          style={{ color: "var(--text-tertiary)" }}
+                        />
+                      )}
+                    </div>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div
+                        style={{
+                          fontSize: 13,
+                          fontWeight: 600,
+                          whiteSpace: "nowrap",
+                          overflow: "hidden",
+                          textOverflow: "ellipsis",
+                        }}
+                      >
+                        {ch.name}
                       </div>
+                      {ch.category && (
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: "var(--text-tertiary)",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          {ch.category}
+                        </div>
+                      )}
+                    </div>
+                    {isCurrent && (
+                      <span
+                        style={{
+                          padding: "2px 7px",
+                          borderRadius: 9999,
+                          background: "var(--accent)",
+                          color: "#FFFFFF",
+                          fontSize: 10,
+                          fontWeight: 700,
+                          flexShrink: 0,
+                        }}
+                      >
+                        In onda
+                      </span>
                     )}
-                  </div>
-                </button>
-              );
-            })}
+                  </button>
+                );
+              })
+            )}
           </div>
         </aside>
       )}

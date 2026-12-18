@@ -68,6 +68,10 @@ pub struct SerieATabellino {
     pub home_players: Vec<LineupPlayer>,
     pub away_players: Vec<LineupPlayer>,
     pub lineups_confirmed: bool,
+    pub home_score: Option<i32>,
+    pub away_score: Option<i32>,
+    pub status: Option<String>,
+    pub display_clock: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -222,17 +226,48 @@ impl SerieAClient {
             .and_then(|h| h.get("competitions"))
             .and_then(|c| c.as_array())
             .and_then(|a| a.first());
-        let state = comp
-            .and_then(|c| c.get("status"))
-            .and_then(|s| s.get("type"))
+        let status_obj = comp.and_then(|c| c.get("status"));
+        let status_type = status_obj.and_then(|s| s.get("type"));
+        let state = status_type
             .and_then(|t| t.get("state"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let started = state == "in" || state == "post";
+        let live_status = map_espn_status(status_type);
 
-        let home_team_id = comp
+        let status_name = status_type
+            .and_then(|t| t.get("name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_uppercase();
+        let display_clock = if status_name.contains("HALFTIME") {
+            Some("HT".to_string())
+        } else if status_name.contains("FULL_TIME") || status_name.contains("FINAL") {
+            Some("FT".to_string())
+        } else {
+            status_obj
+                .and_then(|s| s.get("displayClock"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| {
+                    status_type
+                        .and_then(|t| t.get("shortDetail"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                })
+        };
+
+        let competitors = comp
             .and_then(|c| c.get("competitors"))
-            .and_then(|v| v.as_array())
+            .and_then(|v| v.as_array());
+        let (_, home_score_raw) = find_competitor(competitors, "home");
+        let (_, away_score_raw) = find_competitor(competitors, "away");
+        let home_score = if started { home_score_raw } else { None };
+        let away_score = if started { away_score_raw } else { None };
+
+        let home_team_id = competitors
             .and_then(|arr| {
                 arr.iter()
                     .find(|x| x.get("homeAway").and_then(|v| v.as_str()) == Some("home"))
@@ -279,6 +314,10 @@ impl SerieAClient {
             home_players,
             away_players,
             lineups_confirmed: started && home_starters >= 11 && away_starters >= 11,
+            home_score,
+            away_score,
+            status: live_status,
+            display_clock,
         })
     }
 }
